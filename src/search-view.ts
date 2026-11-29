@@ -2814,6 +2814,12 @@ export class SemanticSearchView extends ItemView {
 	 *  记」。 */
 	private renderProjectChip(): void {
 		if (!this.projectChipEl) return;
+		const started = this.currentSessionId !== null;
+		this.projectChipEl.toggleClass("semlink-hidden", started);
+		if (started) {
+			this.hideProjectPopup();
+			return;
+		}
 		this.projectChipEl.empty();
 		const icon = this.projectChipEl.createSpan({ cls: "semlink-project-chip-icon" });
 		setIcon(icon, "folder");
@@ -4166,7 +4172,9 @@ export class SemanticSearchView extends ItemView {
 		this.inputEl.focus();
 	}
 
-	private startNewSession(): void {		this.currentSessionId = null;
+	private startNewSession(): void {
+		this.currentSessionId = null;
+		this.renderProjectChip();
 		this.currentMessages = [];
 		this.attachments = [];
 		// Clear the subtitle until a question is asked.
@@ -4200,6 +4208,7 @@ export class SemanticSearchView extends ItemView {
 			if (this.activeProject) {
 				this.history.updateSession(this.currentSessionId, { projectId: this.activeProject.id });
 			}
+			this.renderProjectChip();
 		}
 		// The FIRST question becomes the header's subtitle row.
 		if (!this.firstQuestion) {
