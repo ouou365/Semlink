@@ -4590,10 +4590,12 @@ export class SemanticSearchView extends ItemView {
 					cls: "semlink-history-group semlink-history-folders-head" + (projectsCollapsed ? " is-collapsed" : ""),
 				});
 				// Codex 式组头（2026-11-19 拍板）：chevron 挪到文字后、hover 才
-				// 显示；计数徽章移除（数字统计不再展示）。前导图标对齐菜单行
-				//（2026-11-22 拍板「项目/对话参照新对话/更多」）。
-				// 左侧图标已摘（2026-11-25 用户拍板「去掉项目和对话左侧的图标」
-				// ——对标 Codex 侧栏纯文字行；开合态由 chevron 表达）
+				// 显示；计数徽章移除（数字统计不再展示）。
+				// 前导图标（2026-11-29 用户拍板「项目/对话参照新对话行样式，
+				// 左侧图标；项目用 folder-kanban」——替代 2026-11-25 纯文字行
+				// 拍板；开合态仍由 chevron 表达）。
+				const picon = phead.createSpan({ cls: "semlink-history-head-icon" });
+				setIcon(picon, "folder-kanban");
 				phead.createSpan({ cls: "semlink-history-folder-name", text: t("projectGroup") });
 				const pchev = phead.createSpan({ cls: "semlink-history-folder-chev" });
 				setIcon(pchev, projectsCollapsed ? "chevron-right" : "chevron-down");
@@ -4742,8 +4744,11 @@ export class SemanticSearchView extends ItemView {
 					cls: "semlink-history-group semlink-history-folders-head"
 						+ (view === "archive" ? " is-archived" : conversationsCollapsed ? " is-collapsed" : ""),
 				});
-				// Codex 式组头同款：chevron 文字后、hover 显示，计数移除；
-				// 左侧图标已摘（2026-11-25 用户拍板，同项目组口径）。
+				// Codex 式组头同款：chevron 文字后、hover 显示，计数移除。
+				// 前导图标恢复（2026-11-29 用户拍板，同项目组口径——对话组
+				// 用 messages-square 与新对话行 message-square-plus 同族）。
+				const cicon = chead.createSpan({ cls: "semlink-history-head-icon" });
+				setIcon(cicon, "messages-square");
 				chead.createSpan({ cls: "semlink-history-folder-name", text: t("historyGroupChats") });
 				const cchev = chead.createSpan({ cls: "semlink-history-folder-chev" });
 				setIcon(cchev, view === "archive" || !conversationsCollapsed ? "chevron-down" : "chevron-right");

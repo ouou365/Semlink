@@ -5800,11 +5800,10 @@ body .semlink-msg-user::selection {
 	font-size: 14px;
 	font-weight: var(--font-semibold);
 	color: var(--text-normal);
-	/* 左缘对齐内容行（2026-11-25 用户拍板「项目和对话两个字要左侧对齐」）：
-	   前导图标摘除后 12px 横向内衬让组头文字比会话行文字深 5px（实测
-	   18 vs 13）——横内衬收至 .45rem 与 item/folder 同值，文字左缘逐像素
-	   对齐；右侧操作钮（⊕/归档）随内衬右移，组内自洽。 */
-	padding: 8px .45rem;
+	/* 前导图标恢复（2026-11-29 用户拍板「项目/对话参照新对话行左侧图标」
+	   ——替代 2026-11-25 纯文字行 .45rem 内衬拍板）：横内衬回 12px 使
+	   图标左缘与菜单行图标逐像素对齐（容器 8 + 行 10 基准）。 */
+	padding: 8px 12px;
 	min-height: 36px;
 }
 .semlink-history-folders-head .semlink-history-head-icon {
