@@ -5142,6 +5142,9 @@ body .semlink-msg-user::selection {
     padding: 4px 12px 0 12px;
 }
 .semlink-search-action-dock.semlink-hidden { display: none; }
+.semlink-search-action-dock:not(.semlink-hidden) + .semlink-search-footer {
+    padding-top: 5px;
+}
 .semlink-search-view.semlink-settings-active .semlink-search-action-dock,
 .semlink-search-view.semlink-guide-active .semlink-search-action-dock { display: none; }
 .semlink-welcome-center > .semlink-search-action-dock { display: none; }

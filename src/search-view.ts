@@ -3447,7 +3447,7 @@ export class SemanticSearchView extends ItemView {
 	private static readonly TOOL_ICONS: Record<string, string> = {
 		search: "search", search_notes: "search", search_bm25: "search", search_vector: "search",
 		keyword: "text-search",
-		semantic: "sparkles", get_similar_notes: "sparkles",
+		semantic: "library-big", get_similar_notes: "sparkles",
 		read: "book-open", get_note: "book-open", get_section: "book-open",
 		grep: "file-text", grep_notes: "file-text",
 		ls: "list", list_indexed: "list", list_indexed_detailed: "list",
@@ -4185,13 +4185,21 @@ export class SemanticSearchView extends ItemView {
 		this.refreshUserEditAvailability();
 	}
 
+	private projectLimitModal: LicenseModal | null = null;
+
 	private canAddProjectConversation(projectId?: string, sessionId?: string): boolean {
 		if (!projectId || this.plugin.licenseManager.isPro()) return true;
 		const count = this.history.list().filter((session) =>
 			!session.archived && session.projectId === projectId && session.id !== sessionId,
 		).length;
 		if (count < 5) return true;
-		new Notice(t("projectConversationLimit"));
+		if (!this.projectLimitModal) {
+			this.projectLimitModal = new LicenseModal(this.app, this.plugin, () => {
+				this.projectLimitModal = null;
+				this.refreshPersistentMenu();
+			});
+			this.projectLimitModal.open();
+		}
 		return false;
 	}
 
@@ -4491,8 +4499,8 @@ export class SemanticSearchView extends ItemView {
 			}
 		});
 
-		const pro = this.plugin.licenseManager.isPro();
-		const freeLimit = this.plugin.licenseManager.freeHistoryLimit();
+		let freeLimit: number | null = null;
+		let pro = false;
 
 		// The search input is created ONCE and only shown/hidden by render() —
 		// re-creating it on each keystroke breaks CJK IME composition (the
@@ -4568,6 +4576,8 @@ export class SemanticSearchView extends ItemView {
 		};
 
 		const render = (): void => {
+			freeLimit = this.plugin.licenseManager.freeHistoryLimit();
+			pro = freeLimit === null;
 			// Re-list on EVERY render — the persistent (main-tab) menu is
 			// refreshed from live saves (new chats must appear), and the
 			// archive action mutates sessions in place.
