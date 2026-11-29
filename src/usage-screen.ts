@@ -2,8 +2,8 @@
 // Semlink - Usage dashboard rendering (弹窗与详情屏共用)
 // ========================================
 // DeepSeek 风格用量看板：筛选条（时间维度 × 模型）+ 三张大数字统计卡 +
-// Tokens 主图（按模型 / 输入·输出两种堆叠维度）+ 按模型分区（请求次数
-// 面积图 + tokens 堆叠柱）。UsageModal（弹窗）与抽屉「用量与统计」详情
+// Tokens 主图（按模型堆叠）+ 按模型分区（请求次数
+// 面积图 + 总 Token 柱）。UsageModal（弹窗）与抽屉「用量与统计」详情
 // 屏共用同一渲染函数，避免 UI 双份漂移。图表本体在 usage-charts.ts
 // （手写 SVG，无新依赖）。Pro 门控（模糊 + gate 升级按钮开 LicenseModal）
 // 沿用弹窗时代的既定行为；免费用户的数据本就一直在本地累计，升级后
@@ -15,20 +15,20 @@ import type SmartVaultPlugin from "../main";
 import { LicenseModal } from "./license-modal";
 import { t } from "./i18n";
 import {
+	fmtCompact,
 	renderStackedBars,
 	renderAreaChart,
+	renderTokenTrend,
+	renderTokenDonut,
 	USAGE_MODEL_COLORS,
-	USAGE_IN_COLOR,
-	USAGE_OUT_COLOR,
 	type StackBar,
 } from "./usage-charts";
 import type { UsageFilter, UsageRange, UsageSummary } from "./usage-store";
 
-/** 筛选与主图堆叠维度在模块级留存：弹窗/详情屏、清除后的重渲之间保持，
+/** 筛选在模块级留存：弹窗/详情屏、清除后的重渲之间保持，
  *  插件重载后回到默认（近 30 天 × 全部模型）。 */
 const DEFAULT_FILTER: UsageFilter = { range: "30d", model: null };
 let filter: UsageFilter = { ...DEFAULT_FILTER };
-let stackMode: "model" | "inout" = "model";
 
 function fmtNum(n: number): string {
 	return n.toLocaleString("en-US");
@@ -64,10 +64,10 @@ function markActive(item: MenuItem): void {
 
 /** 柱 hover tooltip：body 挂载 + fixed 定位（transform 祖先免疫），跟
  *  context-tooltip 同一思路，显示日期 + 分段明细（色点/名称/数值）。 */
-function makeTipHandler(doc: Document): (bar: StackBar | null, ev: MouseEvent) => void {
+function makeTipHandler(doc: Document, showZeros = false): (bar: StackBar | null, ev: MouseEvent) => void {
 	const tip = doc.body.createDiv({ cls: "semlink-usage-tip semlink-hidden" });
 	return (bar, ev) => {
-		if (!bar || bar.segs.every((seg) => seg.value <= 0)) {
+		if (!bar || (!showZeros && bar.segs.every((seg) => seg.value <= 0))) {
 			tip.addClass("semlink-hidden");
 			return;
 		}
@@ -77,7 +77,7 @@ function makeTipHandler(doc: Document): (bar: StackBar | null, ev: MouseEvent) =
 		tip.empty();
 		tip.createDiv({ cls: "semlink-usage-tip-title", text: bar.label });
 		for (const seg of bar.segs) {
-			if (seg.value <= 0) continue;
+			if (!showZeros && seg.value <= 0) continue;
 			const row = tip.createDiv({ cls: "semlink-usage-tip-row" });
 			const dot = row.createDiv({ cls: "semlink-usage-tip-dot" });
 			dot.style.backgroundColor = seg.color;
@@ -91,16 +91,7 @@ function makeTipHandler(doc: Document): (bar: StackBar | null, ev: MouseEvent) =
 	};
 }
 
-function mainBars(s: UsageSummary, mode: "model" | "inout"): StackBar[] {
-	if (mode === "inout") {
-		return s.days.map((d) => ({
-			label: d.label,
-			segs: [
-				{ name: t("usageTokensIn"), value: d.total.in, color: USAGE_IN_COLOR },
-				{ name: t("usageTokensOut"), value: d.total.out, color: USAGE_OUT_COLOR },
-			],
-		}));
-	}
+function mainBars(s: UsageSummary): StackBar[] {
 	return s.days.map((d, di) => ({
 		label: d.label,
 		segs: s.models.map((m, mi) => ({
@@ -183,7 +174,11 @@ export function renderUsageDashboard(
 
 	void (async () => {
 		const pro = plugin.licenseManager.isPro();
-		const s = await plugin.usageStore.summary(filter);
+		const selection = { ...filter };
+		const [s, allTimeRecords] = await Promise.all([
+			plugin.usageStore.summary(selection),
+			plugin.usageStore.recordsFor({ range: "all", model: selection.model }),
+		]);
 		if (!host.isConnected) return;
 		const doc = host.ownerDocument;
 
@@ -242,19 +237,15 @@ export function renderUsageDashboard(
 			const clearBtn = bar.createEl("button", { cls: "semlink-usage-clear", text: t("usageClearFilters") });
 			clearBtn.addEventListener("click", () => {
 				filter = { ...DEFAULT_FILTER };
-				stackMode = "model";
 				rerender();
 			});
 		}
 
-		const exportBtn = bar.createEl("button", { cls: "semlink-usage-export", text: t("usageExport") });
-		exportBtn.addEventListener("click", () => void exportCsv(plugin));
-
-		// ── Empty state (no records at all, or filter matches nothing) ──
-		if (s.reqs === 0) {
-			host.createDiv({ cls: "semlink-usage-empty", text: t("usageEmpty") });
-			return;
-		}
+		const renderExport = (): void => {
+			const footer = host.createDiv({ cls: "semlink-usage-export-footer" });
+			const button = footer.createEl("button", { cls: "semlink-usage-export", text: t("usageExport") });
+			button.addEventListener("click", () => { void exportCsv(plugin); });
+		};
 
 		// ── Stat cards ──
 		const cards = host.createDiv({ cls: "semlink-usage-cards" });
@@ -264,10 +255,20 @@ export function renderUsageDashboard(
 			const v = c.createDiv({ cls: "semlink-usage-card-value" });
 			v.createSpan({ text: value });
 			if (unit) v.createSpan({ cls: "semlink-usage-card-unit", text: unit });
+			return v;
 		};
 		card(t("usageRequestsTotal"), fmtNum(s.reqs), t("usageRequestsUnit"));
-		card(t("usageTokensIn"), fmtNum(s.inTok));
-		card(t("usageTokensOut"), fmtNum(s.outTok));
+		const total = s.inTok + s.outTok;
+		card(t("usageTokensTotal"), fmtCompact(total)).setAttribute("title", fmtNum(total));
+		const activeDays = new Set(allTimeRecords.map((record) => new Date(record.ts).toDateString())).size;
+		card(t("usageActiveDays"), fmtNum(activeDays));
+
+		// ── Empty state (no records at all, or filter matches nothing) ──
+		if (s.reqs === 0) {
+			host.createDiv({ cls: "semlink-usage-empty", text: t("usageEmpty") });
+			renderExport();
+			return;
+		}
 
 		// ── Pro gate: blur the detail area for free users ──
 		const body = host.createDiv({ cls: pro ? "semlink-usage-body" : "semlink-usage-body semlink-usage-locked" });
@@ -283,27 +284,55 @@ export function renderUsageDashboard(
 			});
 		}
 
-		// ── Tokens main chart (stack by model / by in·out) ──
-		const main = body.createDiv({ cls: "semlink-usage-chartcard" });
+		// ── Tokens main chart (stack by model) ──
+		const overview = body.createDiv({ cls: "semlink-usage-section" });
+		const overviewGrid = overview.createDiv({ cls: "semlink-usage-modelgrid" });
+		const trend = overviewGrid.createDiv({ cls: "semlink-usage-chartcard" });
+		const main = overviewGrid.createDiv({ cls: "semlink-usage-chartcard" });
 		const head = main.createDiv({ cls: "semlink-usage-chartcard-head" });
 		const title = head.createDiv({ cls: "semlink-usage-chartcard-title" });
-		title.createSpan({ cls: "semlink-usage-chartcard-name", text: "Tokens" });
-		title.createSpan({ cls: "semlink-usage-chartcard-value", text: fmtNum(s.inTok + s.outTok) });
-		const seg = head.createDiv({ cls: "semlink-usage-seg" });
-		for (const mode of ["model", "inout"] as const) {
-			const segBtn = seg.createEl("button", { cls: "semlink-usage-seg-btn", text: mode === "model" ? t("usageStackByModel") : t("usageStackByInOut") });
-			if (stackMode === mode) segBtn.addClass("is-active");
-			segBtn.addEventListener("click", () => {
-				if (stackMode !== mode) { stackMode = mode; rerender(); }
-			});
-		}
-		renderStackedBars(main.createDiv({ cls: "semlink-usage-chart" }), mainBars(s, stackMode), {
+		title.createSpan({ cls: "semlink-usage-chartcard-name", text: t("usageTokensTotal") });
+		title.createSpan({ cls: "semlink-usage-chartcard-value", text: fmtNum(total) });
+		const modelBars = mainBars(s);
+		renderStackedBars(main.createDiv({ cls: "semlink-usage-chart" }), modelBars, {
 			height: 220,
 			onHover: makeTipHandler(doc),
 		});
 
-		// ── Per-model sections: requests area + tokens stacked bars ──
-		for (const m of s.models) {
+		const modelTotals = s.models.map((model, i) => ({
+			name: model.model,
+			value: model.inTok + model.outTok,
+			color: USAGE_MODEL_COLORS[i % USAGE_MODEL_COLORS.length],
+		}));
+		trend.createDiv({ cls: "semlink-usage-chartcard-name", text: t("usageTokenTrend") });
+		const legend = trend.createDiv({ cls: "semlink-usage-model-legend" });
+		const legendItem = (parent: HTMLElement, model: typeof modelTotals[number]): HTMLElement => {
+			const row = parent.createDiv({ cls: "semlink-usage-legend-item" });
+			const dot = row.createSpan({ cls: "semlink-usage-tip-dot" });
+			dot.style.backgroundColor = model.color;
+			row.createSpan({ text: model.name });
+			return row;
+		};
+		for (const model of modelTotals) legendItem(legend, model);
+		renderTokenTrend(trend.createDiv({ cls: "semlink-usage-chart" }), modelBars, makeTipHandler(doc, true));
+
+		const share = body.createDiv({ cls: "semlink-usage-chartcard" });
+		body.insertBefore(share, overview);
+		share.createDiv({ cls: "semlink-usage-chartcard-name", text: t("usageModelShare") });
+		const shareBody = share.createDiv({ cls: "semlink-usage-share" });
+		renderTokenDonut(shareBody, modelTotals, total);
+		const shares = shareBody.createDiv({ cls: "semlink-usage-share-list" });
+		for (const model of modelTotals) {
+			const row = legendItem(shares, model);
+			const ratio = total > 0 ? model.value / total : 0;
+			row.createSpan({
+				cls: "semlink-usage-share-value",
+				text: ratio.toLocaleString(undefined, { style: "percent", maximumFractionDigits: 1 }),
+			});
+		}
+
+		// ── Per-model sections: requests area + total token bars ──
+		for (const [modelIndex, m] of s.models.entries()) {
 			const section = body.createDiv({ cls: "semlink-usage-section" });
 			section.createDiv({ cls: "semlink-usage-modeltitle", text: m.model });
 			const grid = section.createDiv({ cls: "semlink-usage-modelgrid" });
@@ -323,19 +352,14 @@ export function renderUsageDashboard(
 			const tokCard = grid.createDiv({ cls: "semlink-usage-chartcard" });
 			const tokHead = tokCard.createDiv({ cls: "semlink-usage-chartcard-head" });
 			const tokTitle = tokHead.createDiv({ cls: "semlink-usage-chartcard-title" });
-			tokTitle.createSpan({ cls: "semlink-usage-chartcard-name", text: "Tokens" });
+			tokTitle.createSpan({ cls: "semlink-usage-chartcard-name", text: t("usageTokensTotal") });
 			tokTitle.createSpan({ cls: "semlink-usage-chartcard-value", text: fmtNum(m.inTok + m.outTok) });
 			renderStackedBars(
 				tokCard.createDiv({ cls: "semlink-usage-chart" }),
-				s.days.map((d, di) => ({
-					label: d.label,
-					segs: [
-						{ name: t("usageTokensIn"), value: m.days[di]?.in ?? 0, color: USAGE_IN_COLOR },
-						{ name: t("usageTokensOut"), value: m.days[di]?.out ?? 0, color: USAGE_OUT_COLOR },
-					],
-				})),
+				modelBars.map((bar) => ({ label: bar.label, segs: [bar.segs[modelIndex]] })),
 				{ height: 160, onHover: makeTipHandler(doc) },
 			);
 		}
+		renderExport();
 	})();
 }

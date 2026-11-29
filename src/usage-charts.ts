@@ -112,7 +112,7 @@ function drawFrame(
 	const padL = 46;
 	const padR = 10;
 	const padT = 10;
-	const padB = 22;
+	const padB = 26;
 	const plotW = width - padL - padR;
 	const plotH = height - padT - padB;
 	const count = labels.length;
@@ -140,7 +140,7 @@ function drawFrame(
 	for (const i of xLabelIndices(count)) {
 		const label = svgEl(doc, "text", {
 			x: padL + (plotW / count) * i + plotW / count / 2,
-			y: height - 6,
+			y: height - 7,
 			"text-anchor": "middle",
 			class: "semlink-usage-axis",
 		});
@@ -148,6 +148,24 @@ function drawFrame(
 		svg.appendChild(label);
 	}
 	return { svg, width, height, padL, padT, plotW, plotH, slot: plotW / count, top };
+}
+
+function addHoverZones(frame: FrameGeom, bars: StackBar[], onHover?: StackedBarsOpts["onHover"]): void {
+	if (!onHover) return;
+	for (const [index, bar] of bars.entries()) {
+		const zone = svgEl(frame.svg.ownerDocument, "rect", {
+			x: frame.padL + frame.slot * index,
+			y: frame.padT,
+			width: frame.slot,
+			height: frame.plotH,
+			fill: "transparent",
+			class: "semlink-usage-hoverzone",
+		});
+		zone.addEventListener("mouseenter", (event) => onHover(bar, event));
+		zone.addEventListener("mousemove", (event) => onHover(bar, event));
+		zone.addEventListener("mouseleave", (event) => onHover(null, event));
+		frame.svg.appendChild(zone);
+	}
 }
 
 /** Rounded-top stacked bar chart (DeepSeek-style). */
@@ -172,17 +190,7 @@ export function renderStackedBars(
 	for (let i = 0; i < bars.length; i++) {
 		const bar = bars[i];
 		const total = bar.segs.reduce((n, s) => n + s.value, 0);
-		// Invisible full-height hover zone per slot, even for empty days.
-		if (opts.onHover) {
-			const zone = svgEl(doc, "rect", {
-				x: padL + slot * i, y: padT, width: slot, height: plotH,
-				fill: "transparent", class: "semlink-usage-hoverzone",
-			});
-			zone.addEventListener("mouseenter", (ev) => opts.onHover?.(bar, ev));
-			zone.addEventListener("mousemove", (ev) => opts.onHover?.(bar, ev));
-			zone.addEventListener("mouseleave", (ev) => opts.onHover?.(null, ev));
-			frame.svg.appendChild(zone);
-		}
+
 		if (total <= 0) continue;
 
 		const x = padL + slot * i + (slot - barW) / 2;
@@ -213,6 +221,7 @@ export function renderStackedBars(
 			yAcc = y0;
 		});
 	}
+	addHoverZones(frame, bars, opts.onHover);
 }
 
 export interface AreaOpts {
@@ -289,4 +298,54 @@ export function renderAreaChart(
 		class: "semlink-usage-line", fill: "none", stroke: color,
 		"stroke-width": 2, "stroke-linecap": "round", d: line,
 	}));
+}
+
+/** Shared-scale token trends, with one line per model. */
+export function renderTokenTrend(
+	container: HTMLElement,
+	bars: StackBar[],
+	onHover?: StackedBarsOpts["onHover"],
+): void {
+	const max = bars.reduce((peak, bar) =>
+		bar.segs.reduce((value, seg) => Math.max(value, seg.value), peak), 0);
+	const frame = drawFrame(container, bars.map((bar) => bar.label), max, { height: 200 });
+	for (const [index, model] of (bars[0]?.segs ?? []).entries()) {
+		const points = bars.map((bar, day) => ({
+			x: frame.padL + frame.slot * (day + 0.5),
+			y: frame.padT + frame.plotH * (1 - (bar.segs[index]?.value ?? 0) / frame.top),
+		}));
+		const path = monotonePath(points);
+		const doc = container.ownerDocument;
+		if (path) {
+			frame.svg.appendChild(svgEl(doc, "path", {
+				d: path, fill: "none", stroke: model.color, "stroke-width": 2,
+			}));
+		} else if (points[0]) {
+			frame.svg.appendChild(svgEl(doc, "circle", {
+				cx: points[0].x, cy: points[0].y, r: 3, fill: model.color,
+			}));
+		}
+	}
+	addHoverZones(frame, bars, onHover);
+}
+
+export function renderTokenDonut(container: HTMLElement, segments: StackSeg[], total: number): void {
+	const doc = container.ownerDocument;
+	const svg = svgEl(doc, "svg", { viewBox: "0 0 120 120", class: "semlink-usage-donut", "aria-hidden": "true" });
+	svg.appendChild(svgEl(doc, "circle", { cx: 60, cy: 60, r: 45, fill: "none", stroke: "var(--background-modifier-border)", "stroke-width": 16 }));
+	let offset = 0;
+	for (const segment of segments) {
+		if (segment.value <= 0 || total <= 0) continue;
+		const share = segment.value / total * 100;
+		svg.appendChild(svgEl(doc, "circle", {
+			cx: 60, cy: 60, r: 45, pathLength: 100, fill: "none", stroke: segment.color,
+			"stroke-width": 16, "stroke-dasharray": `${share} ${100 - share}`,
+			"stroke-dashoffset": -offset, transform: "rotate(-90 60 60)",
+		}));
+		offset += share;
+	}
+	const label = svgEl(doc, "text", { x: 60, y: 64, "text-anchor": "middle", fill: "var(--text-normal)", "font-size": 15 });
+	label.textContent = fmtCompact(total);
+	svg.appendChild(label);
+	container.appendChild(svg);
 }
