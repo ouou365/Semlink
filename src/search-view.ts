@@ -8,6 +8,7 @@
 // provider is configured, it falls back to showing the raw result list.
 
 import { ItemView, MarkdownRenderer, MarkdownView, WorkspaceLeaf, TFile, Vault, Notice, Menu, setIcon } from "obsidian";
+import { DocumentScreen, documentLabel } from "./document-screen";
 import type { VectorStore } from "./vector-store";
 import type { EmbeddingClient } from "./embedding-client";
 import type { ChatClient, ThinkingStep, ContextBreakdown } from "./chat-client";
@@ -367,6 +368,7 @@ export class SemanticSearchView extends ItemView {
 	/** 抽屉「用量与统计」详情屏开关（2026-11-19 拍板）：与设置屏同占
 	 *  欢迎区、互斥；点击抽屉菜单行进入，返回条退出恢复对话/主页。 */
 	private usageScreenOpen = false;
+	private detailScreenKind: "usage" | "documents" = "usage";
 	/** 主页任务清单状态（ZCode 式，2026-11-22）：× 收起（视图生命周期
 	 *  内不再出现）+ 换一批的排除集（当前展示的三个键）。 */
 	private sugDismissed = false;
@@ -3894,8 +3896,14 @@ export class SemanticSearchView extends ItemView {
 	/** 打开视图内用量与统计详情屏（抽屉「用量与统计」入口，2026-11-19
 	 *  拍板）：会话进行中先快照当前对话，退出原样恢复——机制与设置屏
 	 *  同构，快照字段共用（两屏互斥，同一时刻只有一方持有）。 */
-	private openUsageScreen(): void {
+	private openUsageScreen(kind: "usage" | "documents" = "usage"): void {
 		this.pushTrace("openUsageScreen");
+		if (this.usageScreenOpen) {
+			this.detailScreenKind = kind;
+			this.messagesEl.empty();
+			this.renderWelcome();
+			return;
+		}
 		if (this.settingsMode) this.closeSettingsScreen();
 		const onHome = !!this.messagesEl.querySelector(".semlink-search-welcome");
 		this.settingsConvSnapshot = onHome ? null : {
@@ -3903,6 +3911,7 @@ export class SemanticSearchView extends ItemView {
 			firstQuestion: this.firstQuestion,
 			messages: [...this.currentMessages],
 		};
+		this.detailScreenKind = kind;
 		this.usageScreenOpen = true;
 		this.messagesEl.empty();
 		this.renderWelcome();
@@ -3943,7 +3952,7 @@ export class SemanticSearchView extends ItemView {
 			this.closeUsageScreen();
 		});
 		const brandGroup = corners.createDiv({ cls: "semlink-search-brand-group" });
-		brandGroup.createSpan({ cls: "semlink-search-brand", text: t("usageStatsEntry") });
+		brandGroup.createSpan({ cls: "semlink-search-brand", text: this.detailScreenKind === "documents" ? documentLabel() : t("usageStatsEntry") });
 		const rightSide = corners.createDiv({ cls: "semlink-search-header-side semlink-search-header-right" });
 		const popoutLabel = t(this.inPopoutWindow() ? "dockBackWindow" : "popOutWindow");
 		const popoutButton = rightSide.createEl("button", {
@@ -3953,7 +3962,12 @@ export class SemanticSearchView extends ItemView {
 		setIcon(popoutButton, "picture-in-picture-2");
 		popoutButton.addEventListener("click", () => this.togglePopout());
 		const host = this.messagesEl.createDiv({ cls: "semlink-search-welcome semlink-usage-screen" });
-		renderUsageDashboard(host, this.plugin);
+		if (this.detailScreenKind === "documents") {
+			host.addClass("semlink-document-screen");
+			new DocumentScreen(this.app, host);
+		} else {
+			renderUsageDashboard(host, this.plugin);
+		}
 	}
 
 	/** 语言切换菜单（引导页与设置屏共用）：列出全部 UI 语言（原生标签），
@@ -4438,7 +4452,8 @@ export class SemanticSearchView extends ItemView {
 			this.persistentMenuRefresh?.();
 			return;
 		}
-		await this.history.load();
+		// Menu chrome must not wait for the DB worker to start after reload.
+		let historyReady = false;
 		const backdrop = persistent ? null : this.contentEl.createDiv({ cls: "semlink-history-backdrop" });
 		const drawer = this.contentEl.createDiv({
 			cls: "semlink-history-drawer" + (persistent ? " is-persistent" : ""),
@@ -4484,6 +4499,14 @@ export class SemanticSearchView extends ItemView {
 			}
 		});
 		this.newChatPillEl = drawerNewChat;
+
+		const documentRow = menuRows.createDiv({ cls: "semlink-history-menu-row" });
+		setIcon(documentRow.createSpan({ cls: "semlink-history-menu-row-icon" }), "file-output");
+		documentRow.createSpan({ cls: "semlink-history-menu-row-label", text: documentLabel() });
+		documentRow.addEventListener("click", () => {
+			if (!persistent) closeBtn?.click();
+			this.openUsageScreen("documents");
+		});
 
 		const usageEntryRow = menuRows.createDiv({ cls: "semlink-history-menu-row" });
 		const usageIcon = usageEntryRow.createSpan({ cls: "semlink-history-menu-row-icon" });
@@ -4576,12 +4599,20 @@ export class SemanticSearchView extends ItemView {
 		};
 
 		const render = (): void => {
+			const cachedSessions = historyReady ? [] : this.history.listPreview();
+			// A preview may be displayed immediately, but cannot mutate full history.
+			list.inert = !historyReady;
+			list.setAttribute("aria-busy", String(!historyReady));
+			if (!historyReady && !cachedSessions.length) {
+				list.setText(getLang().startsWith("zh") ? "正在加载对话…" : "Loading conversations…");
+				return;
+			}
 			freeLimit = this.plugin.licenseManager.freeHistoryLimit();
 			pro = freeLimit === null;
 			// Re-list on EVERY render — the persistent (main-tab) menu is
 			// refreshed from live saves (new chats must appear), and the
 			// archive action mutates sessions in place.
-			const allSessions = this.history.list();
+			const allSessions = historyReady ? this.history.list() : cachedSessions;
 			const all = allSessions.filter((x) => !x.archived); // active, newest first
 			const manuallyArchived = allSessions.filter((x) => x.archived);
 			list.empty();
@@ -5035,6 +5066,12 @@ export class SemanticSearchView extends ItemView {
 		};
 
 		render();
+
+		// Load in the background; a closed/replaced drawer must not be updated.
+		void this.history.load().then(() => {
+			historyReady = true;
+			if (drawer.isConnected) render();
+		});
 
 		// 记录构建语言：语言切换时 refreshLanguage 依此重建整栏。
 		this.drawerLang = getLang();

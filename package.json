@@ -18,6 +18,7 @@
 	"devDependencies": {
 		"@types/node": "^20.0.0",
 		"@types/qrcode": "^1.5.6",
+		"@types/turndown": "^5.0.6",
 		"esbuild": "^0.20.0",
 		"eslint": "^9.39.0",
 		"eslint-plugin-obsidianmd": "^0.4.2",
@@ -29,10 +30,14 @@
 		"@larksuiteoapi/node-sdk": "^1.72.0",
 		"@sqlite.org/sqlite-wasm": "^3.54.1-build1",
 		"@types/pako": "^2.0.4",
+		"cfb": "^1.2.2",
+		"fflate": "^0.8.3",
 		"force-graph": "^1.51.4",
+		"mammoth": "^1.13.0",
 		"pako": "^3.0.1",
 		"qrcode": "^1.5.4",
 		"sql.js": "^1.11.0",
+		"turndown": "^7.2.5",
 		"webm-muxer": "^5.1.4",
 		"ws": "^8.21.1"
 	},

@@ -9,7 +9,7 @@
 // MAX_SESSIONS; the oldest are evicted when the cap is exceeded.
 
 import type { ChatSession, HistoryMessage } from "./types";
-import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync } from "fs";
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, statSync } from "fs";
 import { join } from "path";
 
 /** Maximum number of sessions to keep on disk. */
@@ -27,10 +27,15 @@ export interface ChatHistoryIo {
 
 export class ChatHistoryStore {
 	private legacyPath: string;
+	private previewPath: string;
+	private previewStorageKey: string;
+	private preview: ChatSession[] | null = null;
+	private previewJson = "";
 	private sessions: ChatSession[] = [];
 	/** Explicitly created (possibly still empty) folder paths. */
 	private folderRegistry: string[] = [];
 	private loaded = false;
+	private loading: Promise<ChatSession[]> | null = null;
 	/** load 时发现数据来自旧磁盘文件（OPFS 空）→ 首次 save 后把旧文件改名
 	 *  退役，防下轮又从旧文件回灌。 */
 	private retireLegacy = false;
@@ -38,12 +43,71 @@ export class ChatHistoryStore {
 
 	constructor(private io: ChatHistoryIo, dataDir: string) {
 		this.legacyPath = join(dataDir, "chat-history.json");
+		this.previewPath = join(dataDir, "chat-history-index.json");
+		this.previewStorageKey = `semlink:history-index:${this.previewPath}`;
+		// Hydrate before the first view is opened; independent of DB startup.
+		this.listPreview();
+	}
+
+	/** Small disposable index; never used as the authoritative conversation store. */
+	listPreview(): ChatSession[] {
+		if (this.loaded) return this.list();
+		if (this.preview === null) {
+			this.preview = [];
+			const hydrate = (raw: string): boolean => {
+				if (raw.length > 2 * 1024 * 1024) return false;
+				const parsed = JSON.parse(raw);
+				if (parsed.version === 1 && Array.isArray(parsed.sessions)) {
+					this.preview = parsed.sessions.filter((s: ChatSession) => s && typeof s.id === "string" && typeof s.title === "string"
+						&& Number.isFinite(s.createdAt) && Number.isFinite(s.updatedAt))
+						.map((s: ChatSession) => ({ ...s, messages: [] }));
+					return true;
+				}
+				return false;
+			};
+			let hydrated = false;
+			try {
+				if (statSync(this.previewPath).size <= 2 * 1024 * 1024) {
+					hydrated = hydrate(readFileSync(this.previewPath, "utf-8"));
+				}
+			} catch { /* Browser cache below also survives application restarts. */ }
+			if (!hydrated) {
+				try {
+					const raw = localStorage.getItem(this.previewStorageKey);
+					if (raw) hydrate(raw);
+				} catch { /* Both caches are optional. */ }
+			}
+		}
+		return [...this.preview!].sort((a, b) => b.updatedAt - a.updatedAt);
+	}
+
+	private updatePreview(): void {
+		// Explicitly omit message bodies, tool results, and attachments.
+		const sessions = this.sessions.map(({ id, title, createdAt, updatedAt, folder, archived, pinned, projectId }) =>
+			({ id, title, createdAt, updatedAt, folder, archived, pinned, projectId }));
+		const json = JSON.stringify({ version: 1, sessions });
+		if (json === this.previewJson) return;
+		try { localStorage.setItem(this.previewStorageKey, json); }
+		catch { /* Disk cache remains available if browser storage is full. */ }
+		try {
+			const dir = join(this.previewPath, "..");
+			if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
+			writeFileSync(this.previewPath + ".tmp", json, "utf-8");
+			renameSync(this.previewPath + ".tmp", this.previewPath);
+			this.previewJson = json;
+		} catch { /* The index is optional; failure must not affect history. */ }
 	}
 
 	/** Load sessions (once; subsequent calls return the cache). OPFS 优先，
 	 *  OPFS 无数据时回落旧磁盘文件（迁移源）。 */
 	async load(): Promise<ChatSession[]> {
 		if (this.loaded) return this.sessions;
+		// Views and the drawer can request history together during startup.
+		if (!this.loading) this.loading = this.loadOnce();
+		return this.loading;
+	}
+
+	private async loadOnce(): Promise<ChatSession[]> {
 		try {
 			const raw = (await this.io.read()) ?? this.readLegacy();
 			if (raw) {
@@ -57,6 +121,7 @@ export class ChatHistoryStore {
 					this.folderRegistry = parsed.folders || [];
 				}
 			}
+			this.updatePreview();
 		} catch (e) {
 			console.error("[Semlink] Failed to load chat history:", e);
 			this.sessions = [];
@@ -82,6 +147,7 @@ export class ChatHistoryStore {
 	 *  序列化（无缩进）——16MB 级 blob 缩 1/3，parse/write 同步提速。OPFS
 	 *  写失败回落旧磁盘路径（保底可读）。 */
 	async save(): Promise<void> {
+		if (this.loaded) this.updatePreview();
 		const json = JSON.stringify({ sessions: this.sessions, folders: this.folderRegistry });
 		try {
 			await this.io.write(json);
