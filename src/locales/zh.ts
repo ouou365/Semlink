@@ -11,6 +11,9 @@ const zh: Record<keyof typeof en, string> = {
 // ──── Settings Tab ────
 	settingsTitle: "Semlink",
 	settingsMenuTitle: "设置",
+	menuPluginSettings: "插件设置",
+	menuStandardEdition: "Semlink",
+	menuProEdition: "Semlink Pro",
 	settingsTagline: "让你的 Obsidian 知识库思考、协作、行动。",
 	tabGeneral: "基础",
 	language: "语言",
@@ -654,6 +657,8 @@ const zh: Record<keyof typeof en, string> = {
 
 // ──── Pro / license (docs/freemium-design.md v3) ────
 	licenseStatusFree: "Semlink 免费版",
+	upgradeModalHeadline: "升级到 Semlink Pro",
+	upgradeHaveKey: "已有许可密钥？",
 	licenseStatusPro: "Semlink Pro",
 	licenseStatusActive: "已激活",
 	licenseInfoTitle: "激活信息",

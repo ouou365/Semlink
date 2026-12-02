@@ -265,7 +265,6 @@ export class SemanticSearchView extends ItemView {
 	 *  用于仅在翻转时重设图标/提示。 */
 	private lastPopoutBtnDocked: boolean | null = null;
 	private headerRightIconsEl!: HTMLElement; // right icon group (ring + settings)
-	private settingsBtnEl!: HTMLElement;      // settings gear (ring sits left of it)
 	private firstQuestionEl!: HTMLElement; // second row: first question in small text
 	private firstQuestionTextEl: HTMLElement | null = null;
 	private firstQuestion = "";       // first user question (header subtitle)
@@ -549,15 +548,6 @@ export class SemanticSearchView extends ItemView {
 		this.popoutBtnEl = popoutBtn;
 		setIcon(popoutBtn, "picture-in-picture-2");
 		popoutBtn.addEventListener("click", () => this.togglePopout());
-		const settingsBtn = rightIcons.createEl("button", {
-			cls: "semlink-search-icon-btn clickable-icon",
-			attr: { "aria-label": t("settingsTitle") },
-		});
-		this.settingsBtnEl = settingsBtn;
-		setIcon(settingsBtn, "settings");
-		settingsBtn.addEventListener("click", () => {
-			this.openSettingsScreen();
-		});
 		// Second header row: the first question in small text. It appears
 		// only while the first question is scrolled under the header (see
 		// updateCompactHeader) so the conversation topic stays visible.
@@ -4080,9 +4070,6 @@ export class SemanticSearchView extends ItemView {
 		if (this.menuBtnEl) {
 			this.menuBtnEl.setAttr("aria-label", t("historyTitle"));
 		}
-		if (this.settingsBtnEl) {
-			this.settingsBtnEl.setAttr("aria-label", t("settingsTitle"));
-		}
 		if (this.upgradeBtnEl) {
 			this.upgradeBtnEl.setAttr("aria-label", t("upgradeProBtn"));
 		}
@@ -4134,6 +4121,10 @@ export class SemanticSearchView extends ItemView {
 	 *  every settings save (activation/deactivation persist through it). */
 	refreshLicenseUI(): void {
 		this.upgradeBtnEl?.toggleClass("semlink-hidden", this.plugin.licenseManager.isPro());
+		this.contentEl.querySelectorAll<HTMLElement>(".semlink-history-plan").forEach(el => {
+			el.setText(t(this.plugin.licenseManager.isPro() ? "menuProEdition" : "menuStandardEdition"));
+			el.toggleClass("is-pro", this.plugin.licenseManager.isPro());
+		});
 	}
 
 	/** Time-slot key of the greeting for the current hour. */
@@ -4453,7 +4444,7 @@ export class SemanticSearchView extends ItemView {
 			return;
 		}
 		// Menu chrome must not wait for the DB worker to start after reload.
-		let historyReady = false;
+		let historyReady = this.history.isLoaded;
 		const backdrop = persistent ? null : this.contentEl.createDiv({ cls: "semlink-history-backdrop" });
 		const drawer = this.contentEl.createDiv({
 			cls: "semlink-history-drawer" + (persistent ? " is-persistent" : ""),
@@ -4577,6 +4568,25 @@ export class SemanticSearchView extends ItemView {
 		}
 
 		const list = drawer.createDiv({ cls: "semlink-history-list" });
+		// Outside the scrolling list: settings stays reachable even during DB startup.
+		const menuFooter = drawer.createDiv({ cls: "semlink-history-footer" });
+		const settingsEntry = menuFooter.createEl("button", {
+			cls: "semlink-history-settings",
+			attr: { "aria-label": t("menuPluginSettings"), title: t("menuPluginSettings") },
+		});
+		const settingsInfo = settingsEntry.createSpan({ cls: "semlink-history-settings-info" });
+		const plan = settingsInfo.createSpan({ cls: "semlink-history-plan" });
+		const updatePlan = (): void => {
+			const isPro = this.plugin.licenseManager.isPro();
+			plan.setText(t(isPro ? "menuProEdition" : "menuStandardEdition"));
+			plan.toggleClass("is-pro", isPro);
+		};
+		updatePlan();
+		setIcon(settingsEntry.createSpan({ cls: "semlink-history-settings-icon" }), "settings");
+		settingsEntry.addEventListener("click", () => {
+			if (!persistent) closeBtn?.click();
+			this.openSettingsScreen();
+		});
 		const collapsed = new Set<string>();
 
 		// Paging counters live OUTSIDE render() so "Show more" survives
@@ -4599,9 +4609,9 @@ export class SemanticSearchView extends ItemView {
 		};
 
 		const render = (): void => {
+			updatePlan();
 			const cachedSessions = historyReady ? [] : this.history.listPreview();
-			// A preview may be displayed immediately, but cannot mutate full history.
-			list.inert = !historyReady;
+			// Cached rows accept clicks; replay them against full history once ready.
 			list.setAttribute("aria-busy", String(!historyReady));
 			if (!historyReady && !cachedSessions.length) {
 				list.setText(getLang().startsWith("zh") ? "正在加载对话…" : "Loading conversations…");
@@ -4887,17 +4897,6 @@ export class SemanticSearchView extends ItemView {
 				const locked = all.slice(Math.min(freeLimit, all.length));
 				const lockedVisible = Math.min(locked.length, LOCKED_PAGE + lockedPages * LOCKED_PAGE);
 				if (locked.length > 0) {
-					const head = list.createDiv({ cls: "semlink-history-archive-head" });
-					head.createSpan({
-						cls: "semlink-history-archive-title",
-						text: t("historyArchivedHead").replace("{n}", String(locked.length)),
-					});
-					const unlock = head.createSpan({ cls: "semlink-history-archive-upgrade", text: t("unlockPro") });
-					unlock.addEventListener("click", (e) => {
-						e.stopPropagation();
-						this.closeHistoryDrawer(backdrop, drawer);
-						new LicenseModal(this.app, this.plugin, () => void this.showHistoryDrawer()).open();
-					});
 					const lockedItems = list.createDiv({ cls: "semlink-history-group-items semlink-history-archive-items" });
 					for (const session of locked.slice(0, lockedVisible)) renderArchivedItem(lockedItems, session, false);
 					if (lockedVisible < locked.length) {
@@ -4910,6 +4909,7 @@ export class SemanticSearchView extends ItemView {
 
 		const renderArchivedItem = (container: HTMLElement, session: ChatSession, manual: boolean): void => {
 			const item = container.createDiv({ cls: "semlink-history-item semlink-history-item-archived" });
+			item.dataset.sessionId = session.id;
 			const info = item.createDiv({ cls: "semlink-history-item-info" });
 			info.createDiv({ cls: "semlink-history-item-title", text: session.title });
 			// ZCode 式相对天数右缘（与时间流同款单行）。
@@ -4940,7 +4940,10 @@ export class SemanticSearchView extends ItemView {
 				render();
 			});
 			item.addEventListener("click", () => {
-				if (!manual) new Notice(t("historyLockedHint"));
+				if (!manual) {
+					this.closeHistoryDrawer(backdrop, drawer);
+					new LicenseModal(this.app, this.plugin, () => void this.showHistoryDrawer()).open();
+				}
 			});
 		};
 
@@ -4951,6 +4954,7 @@ export class SemanticSearchView extends ItemView {
 			cls: "semlink-history-item" + (session.id === this.currentSessionId ? " is-current" : "")
 				+ (this.unreadDone.has(session.id) ? " is-unread" : ""),
 		});
+		item.dataset.sessionId = session.id;
 		// 后台完成未读点：左槽亮品牌色圆点（此行隐藏 pin 避免重叠），点开即消。
 		// 行级 is-unread 类与圆点同源同刻（替代 :has 圆点选择器，审查性能警告）。
 		if (this.unreadDone.has(session.id)) {
@@ -5065,6 +5069,39 @@ export class SemanticSearchView extends ItemView {
 			return item;
 		};
 
+		let pendingClick = 0;
+		list.addEventListener("click", (event) => {
+			if (historyReady) return;
+			event.preventDefault();
+			event.stopImmediatePropagation();
+			const target = event.target as HTMLElement;
+			const row = target.closest<HTMLElement>("[data-session-id]");
+			if (!row) {
+				new Notice(getLang().startsWith("zh") ? "正在加载完整对话，请稍候…" : "Loading full conversations, please wait…");
+				return;
+			}
+			const id = row.dataset.sessionId;
+			const buttonClass = target.closest("button")?.className;
+			const request = ++pendingClick;
+			list.querySelectorAll(".is-opening").forEach(el => el.removeClass("is-opening"));
+			row.addClass("is-opening");
+			void this.history.load().then(() => {
+				if (request !== pendingClick || !drawer.isConnected || drawer.hasClass("semlink-history-drawer-closing")) return;
+				historyReady = true;
+				render();
+				const current = Array.from(list.querySelectorAll<HTMLElement>("[data-session-id]"))
+					.find(el => el.dataset.sessionId === id);
+				if (!current) return;
+				const button = buttonClass ? Array.from(current.querySelectorAll("button")).find(el => el.className === buttonClass) : null;
+				if (buttonClass) button?.click();
+				else current.click();
+			});
+		}, true);
+		for (const eventName of ["dragstart", "drop", "contextmenu"] as const) {
+			list.addEventListener(eventName, event => {
+				if (!historyReady) { event.preventDefault(); event.stopImmediatePropagation(); }
+			}, true);
+		}
 		render();
 
 		// Load in the background; a closed/replaced drawer must not be updated.
@@ -5101,6 +5138,7 @@ export class SemanticSearchView extends ItemView {
 		// 浮层句柄随关即清（动画 300ms 后 DOM 才移除，但刷新已无意义；
 		// 不清的话下一次 refreshPersistentMenu 会刷到已脱离文档的闭包）。
 		this.drawerFloatRefresh = null;
+		drawer.addClass("semlink-history-drawer-closing");
 		drawer.removeClass("semlink-history-drawer-open");
 		backdrop?.removeClass("semlink-history-backdrop-open");
 		// 视图所在 window 的 timer（主窗后台节流会拖慢弹窗里的移除）
@@ -5159,6 +5197,7 @@ export class SemanticSearchView extends ItemView {
 	private refreshMainTabUI(): void {
 		const isMain = this.isMainTab();
 		const inPopout = this.inPopoutWindow();
+		this.contentEl.toggleClass("semlink-popout-window", inPopout);
 		// 弹窗宽度联动：换绑 resize 监听到当前弹窗 window，跨越 720px
 		// 边界时经本方法自动增减常显菜单（onPopoutResize → 这里）
 		const usagePopoutButton = this.contentEl.querySelector(".semlink-usage-popout");

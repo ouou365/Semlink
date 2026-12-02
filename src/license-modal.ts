@@ -47,14 +47,18 @@ export class LicenseModal extends Modal {
 		const lm = this.plugin.licenseManager;
 		const pro = lm.isPro();
 
-		// ── Status ──
-		new Setting(contentEl)
-			.setName(pro ? t("licenseStatusPro") : t("licenseStatusFree"))
-			.setDesc(pro ? lm.statusLine() : t("licenseFreeDesc"));
+		this.modalEl.toggleClass("semlink-upgrade-modal", !pro);
+		if (pro) {
+			new Setting(contentEl).setName(t("licenseStatusPro")).setDesc(lm.statusLine());
+		} else {
+			const mark = contentEl.createDiv({ cls: "semlink-upgrade-mark" });
+			setIcon(mark.createSpan(), "gem");
+			mark.createSpan({ text: "SEMLINK PRO" });
+			contentEl.createEl("h1", { cls: "semlink-upgrade-title", text: t("upgradeModalHeadline") });
+		}
 
 		if (!pro) {
 			// ── Pro benefits ──
-			contentEl.createDiv({ cls: "semlink-license-subhead", text: t("upgradeBenefitsTitle") });
 			const benefits = contentEl.createDiv({ cls: "semlink-license-benefits" });
 			for (const line of [
 				t("upgradeBenefitProjects"),
@@ -63,12 +67,18 @@ export class LicenseModal extends Modal {
 				t("upgradeBenefitUsage"),
 			]) {
 				const row = benefits.createDiv({ cls: "semlink-license-benefit-row" });
-				row.createSpan({ cls: "semlink-license-check" });
+				setIcon(row.createSpan({ cls: "semlink-upgrade-check" }), "check");
 				row.createSpan({ text: line });
 			}
 
 			// ── Price / buy ──
-			contentEl.createDiv({ cls: "semlink-license-subhead", text: t("upgradeBuyTitle") });
+			const plan = contentEl.createDiv({ cls: "semlink-upgrade-plan" });
+			plan.createDiv({ cls: "semlink-upgrade-plan-name", text: t("licenseLifetime") });
+			const price = plan.createDiv({ cls: "semlink-upgrade-price" });
+			price.createSpan({ cls: "semlink-upgrade-price-current", text: "$3" });
+			price.createEl("del", { text: "$19.9" });
+			price.createSpan({ cls: "semlink-upgrade-price-badge", text: t("licenseBadge") });
+			plan.createDiv({ cls: "semlink-upgrade-plan-note", text: t("licenseCardLifetime") });
 			if (!lm.configured) {
 				contentEl.createDiv({ cls: "semlink-license-note", text: t("licenseNotConfigured") });
 			} else {
@@ -77,44 +87,40 @@ export class LicenseModal extends Modal {
 				// picks the payment provider. No static payment link exists —
 				// if no endpoint is reachable we say so instead of routing
 				// the buyer somewhere stale.
-				const buyBtn = buy.createEl("button", { cls: "mod-cta", text: t("upgradeBuyEarly") });
+				const buyBtn = buy.createEl("button", { cls: "mod-cta", text: t("licenseCardCta") });
 				buyBtn.addEventListener("click", () => void (async () => {
 					if (buyBtn.dataset.busy === "1") return;
 					buyBtn.dataset.busy = "1";
+					buyBtn.disabled = true;
 					try {
 						window.open(await lm.openCheckout(), "_blank");
 					} catch {
 						new Notice(t("upgradeCheckoutUnavailable"));
 					} finally {
 						buyBtn.dataset.busy = "";
+						buyBtn.disabled = false;
 					}
 				})());
-				contentEl.createDiv({ cls: "semlink-license-anchor", text: t("upgradePriceAnchor") });
 			}
 
-			// ── Permanent free promise ──
-			contentEl.createDiv({ cls: "semlink-license-subhead", text: t("upgradeFreeListTitle") });
-			const freeList = contentEl.createDiv({ cls: "semlink-license-benefits" });
-			for (const line of [
-				t("upgradeFreeSearch"),
-				t("upgradeFreeMcp"),
-				t("upgradeFreeModels"),
-				t("upgradeFreeDepth"),
-				t("upgradeFreeLocal"),
-			]) {
-				const row = freeList.createDiv({ cls: "semlink-license-benefit-row semlink-license-free-row" });
-				row.createSpan({ cls: "semlink-license-check" });
-				row.createSpan({ text: line });
-			}
+
 		}
 
 		// ── License key management (both states) ──
-		contentEl.createDiv({ cls: "semlink-license-subhead", text: t("licenseKeyTitle") });
-		const keySetting = new Setting(contentEl).setName(t("licenseKeyLabel"));
+		let keyHost = contentEl;
+		if (!pro) {
+			const activation = contentEl.createDiv({ cls: "semlink-upgrade-activation" });
+			activation.createDiv({ cls: "semlink-upgrade-activation-title", text: t("upgradeHaveKey") });
+			keyHost = activation.createDiv();
+		} else {
+			contentEl.createDiv({ cls: "semlink-license-subhead", text: t("licenseKeyTitle") });
+		}
+		const keySetting = new Setting(keyHost).setName(t("licenseKeyLabel"));
 		if (!pro) {
 			keySetting.addText((text) =>
 				text
 					.setPlaceholder(t("licenseKeyPlaceholder"))
+					.setValue(this.pendingKey)
 					.onChange((v) => { this.pendingKey = v.trim(); })
 			);
 			keySetting.addButton((btn) =>
@@ -157,7 +163,7 @@ export class LicenseModal extends Modal {
 		}
 
 		// ── Trust note ──
-		contentEl.createDiv({ cls: "semlink-license-trust", text: t("upgradeTrustNote") });
+
 	}
 
 	private pendingKey = "";

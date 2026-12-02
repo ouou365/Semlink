@@ -9,6 +9,9 @@ const en = {
 // ──── Settings Tab ────
 	settingsTitle: "Semlink",
 	settingsMenuTitle: "Settings",
+	menuPluginSettings: "Plugin settings",
+	menuStandardEdition: "Semlink",
+	menuProEdition: "Semlink Pro",
 	settingsTagline: "Let your Obsidian Vault think, collaborate and act.",
 	tabGeneral: "Base",
 	language: "Language",
@@ -652,6 +655,8 @@ const en = {
 
 // ──── Pro / license (docs/freemium-design.md v3) ────
 	licenseStatusFree: "Semlink Free",
+	upgradeModalHeadline: "Upgrade to Semlink Pro",
+	upgradeHaveKey: "Already have a license key?",
 	licenseStatusPro: "Semlink Pro",
 	licenseStatusActive: "Active",
 	licenseInfoTitle: "Activation details",

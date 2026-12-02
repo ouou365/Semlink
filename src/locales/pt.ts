@@ -12,6 +12,9 @@ const t: Record<keyof typeof en, string> = {
 // ──── Settings Tab ────
 	settingsTitle: "Semlink",
 	settingsMenuTitle: "Ajustes",
+	menuPluginSettings: "Configurações do plugin",
+	menuStandardEdition: "Semlink",
+	menuProEdition: "Semlink Pro",
 	settingsTagline: "Deixe seu vault do Obsidian pensar, colaborar e agir.",
 	tabGeneral: "Base",
 	language: "Idioma",
@@ -655,6 +658,8 @@ const t: Record<keyof typeof en, string> = {
 
 // ──── Pro / license (docs/freemium-design.md v3) ────
 	licenseStatusFree: "Semlink Free",
+	upgradeModalHeadline: "Atualizar para Semlink Pro",
+	upgradeHaveKey: "Já tem uma chave de licença?",
 	licenseStatusPro: "Semlink Pro",
 	licenseStatusActive: "Ativa",
 	licenseInfoTitle: "Detalhes da ativação",

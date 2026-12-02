@@ -11,6 +11,9 @@ const t: Record<keyof typeof en, string> = {
 // ──── Settings Tab ────
 	settingsTitle: "Semlink",
 	settingsMenuTitle: "Настройки",
+	menuPluginSettings: "Настройки плагина",
+	menuStandardEdition: "Semlink",
+	menuProEdition: "Semlink Pro",
 	settingsTagline: "Позвольте своему хранилищу Obsidian думать, сотрудничать и действовать.",
 	tabGeneral: "Основные",
 	language: "Язык",
@@ -654,6 +657,8 @@ const t: Record<keyof typeof en, string> = {
 
 // ──── Pro / license (docs/freemium-design.md v3) ────
 	licenseStatusFree: "Semlink Free",
+	upgradeModalHeadline: "Перейти на Semlink Pro",
+	upgradeHaveKey: "Уже есть лицензионный ключ?",
 	licenseStatusPro: "Semlink Pro",
 	licenseStatusActive: "Активна",
 	licenseInfoTitle: "Детали активации",

@@ -10,6 +10,9 @@ const t: Record<keyof typeof en, string> = {
 // ──── Settings Tab ────
 	settingsTitle: "Semlink",
 	settingsMenuTitle: "設定",
+	menuPluginSettings: "外掛設定",
+	menuStandardEdition: "Semlink",
+	menuProEdition: "Semlink Pro",
 	settingsTagline: "讓你的 Obsidian 知識庫思考、協作、行動。",
 	tabGeneral: "基礎",
 	language: "語言",
@@ -653,6 +656,8 @@ const t: Record<keyof typeof en, string> = {
 
 // ──── Pro / license (docs/freemium-design.md v3) ────
 	licenseStatusFree: "Semlink 免費版",
+	upgradeModalHeadline: "升級至 Semlink Pro",
+	upgradeHaveKey: "已有授權金鑰？",
 	licenseStatusPro: "Semlink Pro",
 	licenseStatusActive: "已啟用",
 	licenseInfoTitle: "啟用資訊",

@@ -100,6 +100,8 @@ export class ChatHistoryStore {
 
 	/** Load sessions (once; subsequent calls return the cache). OPFS 优先，
 	 *  OPFS 无数据时回落旧磁盘文件（迁移源）。 */
+	get isLoaded(): boolean { return this.loaded; }
+
 	async load(): Promise<ChatSession[]> {
 		if (this.loaded) return this.sessions;
 		// Views and the drawer can request history together during startup.
