@@ -1,5 +1,16 @@
 import { loadPdfJs } from "obsidian";
-import type * as Turndown from "turndown";
+import { find, read } from "cfb";
+
+interface PdfLoadingTask {
+	promise: Promise<{
+		numPages: number;
+		getPage(page: number): Promise<{
+			getTextContent(): Promise<{ items: ({ str: string; hasEOL?: boolean } | { type: string })[] }>;
+			cleanup(): void;
+		}>;
+	}>;
+	destroy(): Promise<void>;
+}
 
 function xml(source: string): Document {
 	const doc = new DOMParser().parseFromString(source, "application/xml");
@@ -9,9 +20,8 @@ function xml(source: string): Document {
 
 /** Legacy PowerPoint stores text in bounded, nested binary records. */
 function legacyPpt(data: ArrayBuffer): string {
-	const CFB = require("cfb") as typeof import("cfb");
-	const compound = CFB.read(new Uint8Array(data), { type: "array" });
-	const stream = CFB.find(compound, "/PowerPoint Document");
+	const compound = read(new Uint8Array(data), { type: "array" });
+	const stream = find(compound, "/PowerPoint Document");
 	if (!stream?.content) throw new Error("无法读取 PPT，文件可能已加密或损坏");
 	const bytes = Uint8Array.from(stream.content as Uint8Array);
 	const view = new DataView(bytes.buffer);
@@ -49,9 +59,12 @@ export async function convertDocument(name: string, data: ArrayBuffer): Promise<
 			catch { result = new TextDecoder("gb18030").decode(bytes); }
 		}
 	} else if (ext === "docx") {
-		const mammoth = require("mammoth/mammoth.browser") as typeof import("mammoth");
-		const TurndownService = require("turndown") as { new(options?: Turndown.Options): Turndown };
-		const converted = await mammoth.convertToHtml({ arrayBuffer: data });
+		const { default: mammoth } = await import("mammoth/mammoth.browser");
+		const turndown = await import("turndown");
+		const { default: TurndownService } = turndown as typeof turndown & { default: typeof turndown };
+		// JSZip checks ArrayBuffer with instanceof, which rejects buffers from Obsidian popouts.
+		const arrayBuffer = data instanceof ArrayBuffer ? data : Uint8Array.from(new Uint8Array(data)).buffer;
+		const converted = await mammoth.convertToHtml({ arrayBuffer });
 		const service = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
 		service.addRule("tables", {
 			filter: "table",
@@ -61,12 +74,12 @@ export async function convertDocument(name: string, data: ArrayBuffer): Promise<
 				const width = Math.max(0, ...rows.map(row => row.length));
 				if (!width) return "";
 				const line = (row: string[]) => "| " + Array.from({ length: width }, (_, i) => row[i] ?? "").join(" | ") + " |";
-				return "\n\n" + [line(rows[0]), line(Array(width).fill("---")), ...rows.slice(1).map(line)].join("\n") + "\n\n";
+				return "\n\n" + [line(rows[0]), line(Array.from({ length: width }, () => "---")), ...rows.slice(1).map(line)].join("\n") + "\n\n";
 			},
 		});
 		result = service.turndown(converted.value);
 	} else if (ext === "pptx") {
-		const { unzipSync, strFromU8 } = require("fflate") as typeof import("fflate");
+		const { unzipSync, strFromU8 } = await import("fflate");
 		const files = unzipSync(new Uint8Array(data));
 		const presentation = xml(strFromU8(files["ppt/presentation.xml"]));
 		const rels = xml(strFromU8(files["ppt/_rels/presentation.xml.rels"]));
@@ -82,7 +95,7 @@ export async function convertDocument(name: string, data: ArrayBuffer): Promise<
 		}).join("\n\n---\n\n");
 	} else if (ext === "ppt") result = legacyPpt(data);
 	else if (ext === "pdf") {
-		const pdfjs = await loadPdfJs();
+		const pdfjs = await loadPdfJs() as { getDocument(options: { data: Uint8Array }): PdfLoadingTask };
 		const task = pdfjs.getDocument({ data: new Uint8Array(data) });
 		try {
 			const pdf = await task.promise;

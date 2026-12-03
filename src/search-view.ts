@@ -367,6 +367,7 @@ export class SemanticSearchView extends ItemView {
 	/** 抽屉「用量与统计」详情屏开关（2026-11-19 拍板）：与设置屏同占
 	 *  欢迎区、互斥；点击抽屉菜单行进入，返回条退出恢复对话/主页。 */
 	private usageScreenOpen = false;
+	private documentScreen?: DocumentScreen;
 	private detailScreenKind: "usage" | "documents" = "usage";
 	/** 主页任务清单状态（ZCode 式，2026-11-22）：× 收起（视图生命周期
 	 *  内不再出现）+ 换一批的排除集（当前展示的三个键）。 */
@@ -695,7 +696,8 @@ export class SemanticSearchView extends ItemView {
 			"drop",
 			(e) => {
 				const target = e.target;
-				if (!(target instanceof Element) || !target.closest(".semlink-search-view")) return;
+				if (!target || !this.contentEl.contains(target as Node)) return;
+				if (this.documentScreen?.handleDrop(e)) return;
 				// Internal history-session drags (folder filing in the drawer)
 				// are handled by their own row-level drop targets — let them
 				// pass through instead of treating them as file drops.
@@ -3910,6 +3912,7 @@ export class SemanticSearchView extends ItemView {
 	private closeUsageScreen(): void {
 		this.pushTrace(`closeUsageScreen snap=${this.settingsConvSnapshot ? "yes" : "no"}`);
 		this.usageScreenOpen = false;
+		this.documentScreen = undefined;
 		this.setSettingsChrome(false);
 		this.messagesEl.empty();
 		const snap = this.settingsConvSnapshot;
@@ -3954,7 +3957,7 @@ export class SemanticSearchView extends ItemView {
 		const host = this.messagesEl.createDiv({ cls: "semlink-search-welcome semlink-usage-screen" });
 		if (this.detailScreenKind === "documents") {
 			host.addClass("semlink-document-screen");
-			new DocumentScreen(this.app, host);
+			this.documentScreen = new DocumentScreen(this.app, host);
 		} else {
 			renderUsageDashboard(host, this.plugin);
 		}
@@ -4570,10 +4573,10 @@ export class SemanticSearchView extends ItemView {
 		const menuFooter = drawer.createDiv({ cls: "semlink-history-footer" });
 		const settingsEntry = menuFooter.createEl("button", {
 			cls: "semlink-history-settings",
-			attr: { "aria-label": t("menuPluginSettings"), title: t("menuPluginSettings") },
+			attr: { "aria-label": t("openSettings"), title: t("openSettings") },
 		});
 		setIcon(settingsEntry.createSpan({ cls: "semlink-history-settings-icon" }), "settings");
-		settingsEntry.createSpan({ cls: "semlink-history-settings-label", text: t("menuPluginSettings") });
+		settingsEntry.createSpan({ cls: "semlink-history-settings-label", text: t("openSettings") });
 		settingsEntry.addEventListener("click", () => {
 			if (!persistent) closeBtn?.click();
 			this.openSettingsScreen();

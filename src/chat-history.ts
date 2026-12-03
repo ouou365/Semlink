@@ -56,8 +56,8 @@ export class ChatHistoryStore {
 			this.preview = [];
 			const hydrate = (raw: string): boolean => {
 				if (raw.length > 2 * 1024 * 1024) return false;
-				const parsed = JSON.parse(raw);
-				if (parsed.version === 1 && Array.isArray(parsed.sessions)) {
+				const parsed = JSON.parse(raw) as { version?: number; sessions?: ChatSession[] } | null;
+				if (parsed?.version === 1 && Array.isArray(parsed.sessions)) {
 					this.preview = parsed.sessions.filter((s: ChatSession) => s && typeof s.id === "string" && typeof s.title === "string"
 						&& Number.isFinite(s.createdAt) && Number.isFinite(s.updatedAt))
 						.map((s: ChatSession) => ({ ...s, messages: [] }));
@@ -78,7 +78,7 @@ export class ChatHistoryStore {
 				} catch { /* Both caches are optional. */ }
 			}
 		}
-		return [...this.preview!].sort((a, b) => b.updatedAt - a.updatedAt);
+		return [...this.preview].sort((a, b) => b.updatedAt - a.updatedAt);
 	}
 
 	private updatePreview(): void {

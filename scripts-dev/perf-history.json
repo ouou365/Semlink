@@ -250,5 +250,89 @@
     ]
    }
   }
+ },
+ {
+  "at": "2026-11-29T02:39:14.858Z",
+  "machine": "ouzhongyuandeMac-mini.local",
+  "corpus": {
+   "notes": 1130,
+   "chunks": 65025
+  },
+  "perf": {
+   "grep": {
+    "min": 51,
+    "all": [
+     59,
+     55,
+     51
+    ]
+   },
+   "keyword": {
+    "min": 751,
+    "all": [
+     751,
+     3412,
+     2458
+    ]
+   },
+   "search": {
+    "min": 5132,
+    "all": [
+     5795,
+     5148,
+     5132
+    ]
+   },
+   "semantic": {
+    "min": 1788,
+    "all": [
+     2299,
+     1826,
+     1788
+    ]
+   }
+  }
+ },
+ {
+  "at": "2026-12-03T15:11:45.028Z",
+  "machine": "ouzhongyuandeMac-mini.local",
+  "corpus": {
+   "notes": 1132,
+   "chunks": 65061
+  },
+  "perf": {
+   "grep": {
+    "min": 50,
+    "all": [
+     59,
+     50,
+     50
+    ]
+   },
+   "keyword": {
+    "min": 524,
+    "all": [
+     524,
+     533,
+     528
+    ]
+   },
+   "search": {
+    "min": 917,
+    "all": [
+     2637,
+     917,
+     6758
+    ]
+   },
+   "semantic": {
+    "min": 509,
+    "all": [
+     960,
+     11186,
+     509
+    ]
+   }
+  }
  }
 ]

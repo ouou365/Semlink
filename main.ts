@@ -24,6 +24,8 @@ import { Muxer, ArrayBufferTarget } from "webm-muxer";
 import { ShareServer } from "./src/share-server";
 import { NoteShare, attachNoteShareAction } from "./src/note-share";
 import { ChatHistoryStore } from "./src/chat-history";
+import { NoteVersionStore } from "./src/note-version-store";
+import { NoteVersionModal } from "./src/note-version-modal";
 import { renderSharePage } from "./src/share-page";
 import logoSvg from "./src/semlink-logo.svg";
 import { VaultWatcher } from "./src/watcher";
@@ -458,6 +460,33 @@ export default class SmartVaultPlugin extends Plugin {
 		this.addRibbonIcon("semlink-logo", "Semlink", () => {
 			void this.activateSearchView();
 		});
+
+		const noteVersions = new NoteVersionStore(this.app, vaultBasePath);
+		this.register(() => noteVersions.dispose());
+		this.registerEvent(this.app.vault.on("modify", (file) => {
+			if (file instanceof TFile && file.extension === "md") noteVersions.schedule(file);
+		}));
+		this.registerEvent(this.app.vault.on("rename", (file, oldPath) => {
+			void noteVersions.rename(oldPath, file.path).catch((error) =>
+				console.warn("[Semlink] Note version rename failed", error));
+		}));
+		this.addCommand({
+			id: "note-version-history",
+			name: t("noteVersionHistory"),
+			checkCallback: (checking) => {
+				const file = this.app.workspace.getActiveFile();
+				if (!file || file.extension !== "md") return false;
+				if (!checking) new NoteVersionModal(this.app, file, noteVersions).open();
+				return true;
+			},
+		});
+		this.registerEvent(this.app.workspace.on("file-menu", (menu, file) => {
+			if (!(file instanceof TFile) || file.extension !== "md") return;
+			menu.addItem((item) => {
+				item.setTitle(t("noteVersionHistory")).setIcon("history")
+					.onClick(() => new NoteVersionModal(this.app, file, noteVersions).open());
+			});
+		}));
 
 		// Commands
 		this.addCommand({
