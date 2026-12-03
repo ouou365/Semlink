@@ -59,12 +59,11 @@ export async function convertDocument(name: string, data: ArrayBuffer): Promise<
 			catch { result = new TextDecoder("gb18030").decode(bytes); }
 		}
 	} else if (ext === "docx") {
-		const { default: mammoth } = await import("mammoth/mammoth.browser");
+		const { convertToHtml } = await import("mammoth");
 		const turndown = await import("turndown");
 		const { default: TurndownService } = turndown as typeof turndown & { default: typeof turndown };
-		// JSZip checks ArrayBuffer with instanceof, which rejects buffers from Obsidian popouts.
-		const arrayBuffer = data instanceof ArrayBuffer ? data : Uint8Array.from(new Uint8Array(data)).buffer;
-		const converted = await mammoth.convertToHtml({ arrayBuffer });
+		// A Node Buffer also works when the file came from a different Obsidian window.
+		const converted = await convertToHtml({ buffer: Buffer.from(new Uint8Array(data)) }, { externalFileAccess: false });
 		const service = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
 		service.addRule("tables", {
 			filter: "table",

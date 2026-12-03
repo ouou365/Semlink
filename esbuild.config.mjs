@@ -54,6 +54,14 @@ const buildOptions = {
 	},
 };
 
+const desktopOptions = {
+	...buildOptions,
+	// JSZip can use Electron's native setImmediate. Its old browser fallback
+	// creates script elements, as does the browser branch of the Promise shim.
+	alias: { setimmediate: "node:timers" },
+	define: { ...buildOptions.define, "process.browser": "false" },
+};
+
 // Browser Web Worker build: same engine, but "fs"/"path"/"buffer" resolve
 // to OPFS-backed browser shims instead of Node builtins.
 const browserWorkerOptions = {
@@ -70,10 +78,10 @@ const browserWorkerOptions = {
 };
 
 if (prod) {
-	esbuild.build({ ...buildOptions, minify: true });
+	esbuild.build({ ...desktopOptions, minify: true });
 	esbuild.build({ ...browserWorkerOptions, minify: true });
 } else {
-	const ctx = await esbuild.context(buildOptions);
+	const ctx = await esbuild.context(desktopOptions);
 	await ctx.watch();
 	const ctxB = await esbuild.context(browserWorkerOptions);
 	await ctxB.watch();
