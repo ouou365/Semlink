@@ -4121,10 +4121,6 @@ export class SemanticSearchView extends ItemView {
 	 *  every settings save (activation/deactivation persist through it). */
 	refreshLicenseUI(): void {
 		this.upgradeBtnEl?.toggleClass("semlink-hidden", this.plugin.licenseManager.isPro());
-		this.contentEl.querySelectorAll<HTMLElement>(".semlink-history-plan").forEach(el => {
-			el.setText(t(this.plugin.licenseManager.isPro() ? "menuProEdition" : "menuStandardEdition"));
-			el.toggleClass("is-pro", this.plugin.licenseManager.isPro());
-		});
 	}
 
 	/** Time-slot key of the greeting for the current hour. */
@@ -4569,20 +4565,15 @@ export class SemanticSearchView extends ItemView {
 
 		const list = drawer.createDiv({ cls: "semlink-history-list" });
 		// Outside the scrolling list: settings stays reachable even during DB startup.
+		// 网易UU远程式（2026-12-03 用户拍板）：齿轮在左 +「设置」文字，
+		// 与上方菜单行同构，替掉「Semlink ⚙」两端式布局。
 		const menuFooter = drawer.createDiv({ cls: "semlink-history-footer" });
 		const settingsEntry = menuFooter.createEl("button", {
 			cls: "semlink-history-settings",
 			attr: { "aria-label": t("menuPluginSettings"), title: t("menuPluginSettings") },
 		});
-		const settingsInfo = settingsEntry.createSpan({ cls: "semlink-history-settings-info" });
-		const plan = settingsInfo.createSpan({ cls: "semlink-history-plan" });
-		const updatePlan = (): void => {
-			const isPro = this.plugin.licenseManager.isPro();
-			plan.setText(t(isPro ? "menuProEdition" : "menuStandardEdition"));
-			plan.toggleClass("is-pro", isPro);
-		};
-		updatePlan();
 		setIcon(settingsEntry.createSpan({ cls: "semlink-history-settings-icon" }), "settings");
+		settingsEntry.createSpan({ cls: "semlink-history-settings-label", text: t("menuPluginSettings") });
 		settingsEntry.addEventListener("click", () => {
 			if (!persistent) closeBtn?.click();
 			this.openSettingsScreen();
@@ -4609,7 +4600,6 @@ export class SemanticSearchView extends ItemView {
 		};
 
 		const render = (): void => {
-			updatePlan();
 			const cachedSessions = historyReady ? [] : this.history.listPreview();
 			// Cached rows accept clicks; replay them against full history once ready.
 			list.setAttribute("aria-busy", String(!historyReady));
