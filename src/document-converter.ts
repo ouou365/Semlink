@@ -1,11 +1,21 @@
+import { posix } from "path";
 import { loadPdfJs } from "obsidian";
 import { find, read } from "cfb";
+
+interface PdfViewport { width: number; height: number }
+
+interface DocumentConversionOptions {
+	ocr?: (image: string) => Promise<string>;
+	image?: (data: ArrayBuffer, contentType: string) => Promise<string>;
+}
 
 interface PdfLoadingTask {
 	promise: Promise<{
 		numPages: number;
 		getPage(page: number): Promise<{
 			getTextContent(): Promise<{ items: ({ str: string; hasEOL?: boolean } | { type: string })[] }>;
+			getViewport(options: { scale: number }): PdfViewport;
+			render(options: { canvas: HTMLCanvasElement; canvasContext: CanvasRenderingContext2D; viewport: PdfViewport }): { promise: Promise<void> };
 			cleanup(): void;
 		}>;
 	}>;
@@ -47,7 +57,7 @@ function legacyPpt(data: ArrayBuffer): string {
 	return parts.join("\n\n");
 }
 
-export async function convertDocument(name: string, data: ArrayBuffer): Promise<string> {
+export async function convertDocument(name: string, data: ArrayBuffer, options: DocumentConversionOptions = {}): Promise<string> {
 	const ext = name.split(".").pop()?.toLowerCase();
 	let result = "";
 	if (ext === "txt") {
@@ -59,11 +69,26 @@ export async function convertDocument(name: string, data: ArrayBuffer): Promise<
 			catch { result = new TextDecoder("gb18030").decode(bytes); }
 		}
 	} else if (ext === "docx") {
-		const { convertToHtml } = await import("mammoth");
+		const { convertToHtml, images } = await import("mammoth");
 		const turndown = await import("turndown");
 		const { default: TurndownService } = turndown as typeof turndown & { default: typeof turndown };
 		// A Node Buffer also works when the file came from a different Obsidian window.
-		const converted = await convertToHtml({ buffer: Buffer.from(new Uint8Array(data)) }, { externalFileAccess: false });
+		const embedded: { data: ArrayBuffer; type: string }[] = [];
+		let imageError: Error | undefined;
+		const converted = await convertToHtml({ buffer: Buffer.from(new Uint8Array(data)) }, {
+			externalFileAccess: false,
+			convertImage: options.image && images.imgElement(async image => {
+				try {
+					const bytes = await image.readAsArrayBuffer();
+					const id = embedded.push({ data: bytes, type: image.contentType }) - 1;
+					return { src: `https://semlink.invalid/converter-image/${id}` };
+				} catch (error) {
+					imageError = error instanceof Error ? error : new Error(String(error));
+					throw imageError;
+				}
+			}),
+		});
+		if (imageError) throw imageError;
 		const service = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
 		service.addRule("tables", {
 			filter: "table",
@@ -76,6 +101,20 @@ export async function convertDocument(name: string, data: ArrayBuffer): Promise<
 				return "\n\n" + [line(rows[0]), line(Array.from({ length: width }, () => "---")), ...rows.slice(1).map(line)].join("\n") + "\n\n";
 			},
 		});
+		if (options.image) {
+			const sources = new Map<string, string>();
+			for (const [index, entry] of embedded.entries()) {
+				sources.set(`https://semlink.invalid/converter-image/${index}`, await options.image(entry.data, entry.type));
+			}
+			service.addRule("converterImages", {
+				filter: "img",
+				replacement: (_content, node) => {
+					const source = sources.get(node.getAttribute("src") ?? "");
+					const alt = (node.getAttribute("alt") ?? "").replace(/[\\[\]]/g, "\\$&").replace(/\s+/g, " ");
+					return source ? `![${alt}](${source})` : "";
+				},
+			});
+		}
 		result = service.turndown(converted.value);
 	} else if (ext === "pptx") {
 		const { unzipSync, strFromU8 } = await import("fflate");
@@ -83,15 +122,32 @@ export async function convertDocument(name: string, data: ArrayBuffer): Promise<
 		const presentation = xml(strFromU8(files["ppt/presentation.xml"]));
 		const rels = xml(strFromU8(files["ppt/_rels/presentation.xml.rels"]));
 		const targets = new Map(Array.from(rels.getElementsByTagName("Relationship")).map(rel => [rel.getAttribute("Id"), rel.getAttribute("Target")!]));
-		result = Array.from(presentation.getElementsByTagNameNS("*", "sldId")).map((slide, index) => {
+		const slides: string[] = [];
+		for (const slide of Array.from(presentation.getElementsByTagNameNS("*", "sldId"))) {
 			const target = targets.get(slide.getAttribute("r:id"));
-			const path = target?.startsWith("/") ? target.slice(1) : "ppt/" + target;
+			const path = target?.startsWith("/") ? target.slice(1) : posix.join("ppt", target ?? "");
 			if (!files[path]) throw new Error("PPTX 幻灯片缺失");
 			const doc = xml(strFromU8(files[path]));
-			const paragraphs = Array.from(doc.getElementsByTagNameNS("*", "p")).map(p =>
+			const blocks = Array.from(doc.getElementsByTagNameNS("*", "p")).map(p =>
 				Array.from(p.getElementsByTagNameNS("*", "t")).map(t => t.textContent ?? "").join("")).filter(Boolean);
-			return `## ${index + 1}\n\n${paragraphs.join("\n\n")}`;
-		}).join("\n\n---\n\n");
+			const slideDir = posix.dirname(path);
+			const relations = files[posix.join(slideDir, "_rels", posix.basename(path) + ".rels")];
+			if (options.image && relations) {
+				const imageTargets = new Map(Array.from(xml(strFromU8(relations)).getElementsByTagNameNS("*", "Relationship"))
+					.filter(rel => rel.getAttribute("Type")?.endsWith("/image") && rel.getAttribute("TargetMode") !== "External")
+					.map(rel => [rel.getAttribute("Id"), rel.getAttribute("Target")]));
+				for (const blip of Array.from(doc.getElementsByTagNameNS("*", "blip"))) {
+					const reference = imageTargets.get(blip.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "embed"));
+					if (!reference) continue;
+					const imageBytes = files[reference.startsWith("/") ? reference.slice(1) : posix.join(slideDir, reference)];
+					const ext = reference.split(".").pop()?.toLowerCase() ?? "";
+					const type = ({ jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", svg: "image/svg+xml", bmp: "image/bmp", webp: "image/webp", tif: "image/tiff", tiff: "image/tiff", emf: "image/x-emf", wmf: "image/x-wmf" } as Record<string, string>)[ext];
+					if (imageBytes && type) blocks.push(`![](${await options.image(Uint8Array.from(imageBytes).buffer, type)})`);
+				}
+			}
+			slides.push(`## ${slides.length + 1}\n\n${blocks.join("\n\n")}`);
+		}
+		result = slides.join("\n\n---\n\n");
 	} else if (ext === "ppt") result = legacyPpt(data);
 	else if (ext === "pdf") {
 		const pdfjs = await loadPdfJs() as { getDocument(options: { data: Uint8Array }): PdfLoadingTask };
@@ -106,8 +162,25 @@ export async function convertDocument(name: string, data: ArrayBuffer): Promise<
 				for (const item of content.items) {
 					if ("str" in item) text += item.str + (item.hasEOL ? "\n" : " ");
 				}
-				if (text.trim()) pages.push(`## ${i}\n\n${text.trim()}`);
-				page.cleanup();
+				try {
+					if (!text.trim() && options.ocr) {
+						const base = page.getViewport({ scale: 1 });
+						const viewport = page.getViewport({ scale: Math.min(2, 1600 / Math.max(base.width, base.height)) });
+						const canvas = createEl("canvas");
+						canvas.width = Math.ceil(viewport.width);
+						canvas.height = Math.ceil(viewport.height);
+						const context = canvas.getContext("2d");
+						if (!context) throw new Error("Could not render the PDF page.");
+						try {
+							await page.render({ canvas, canvasContext: context, viewport }).promise;
+							text = await options.ocr(canvas.toDataURL("image/jpeg", 0.88));
+						} finally {
+							canvas.width = 0;
+							canvas.height = 0;
+						}
+					}
+					if (text.trim()) pages.push(`## ${i}\n\n${text.trim()}`);
+				} finally { page.cleanup(); }
 			}
 			if (!pages.length) throw new Error("PDF 没有可提取的文本，扫描件需要先进行 OCR");
 			result = pages.join("\n\n---\n\n");

@@ -1,5 +1,8 @@
-import { App, Notice, setIcon, TFolder } from "obsidian";
+import { App, Notice, setIcon } from "obsidian";
 import { getLang, t } from "./i18n";
+import { DEFAULT_DOCUMENT_OPTIONS, renderDocumentOptions } from "./document-options";
+import { createDocumentOcr, documentFolder, ensureDocumentFolder, saveDocumentImage, validateDocumentOptions } from "./document-output";
+import type { SmartVaultSettings } from "./types";
 
 import pdfIcon from "./document-icons/pdf.svg";
 import pptIcon from "./document-icons/ppt.svg";
@@ -14,6 +17,10 @@ const FILE_ICONS = new Map([
 	["txt", txtIcon],
 ]);
 
+function fileIconSource(svg: string): string {
+	return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
 export function documentLabel(): string {
 	return getLang().startsWith("zh") ? "文档处理" : "Converter";
 }
@@ -26,25 +33,51 @@ export class DocumentScreen {
 		return this.acceptDrop?.(event) ?? false;
 	}
 
-	constructor(private app: App, private contentEl: HTMLElement) {
+	constructor(
+		private app: App,
+		private contentEl: HTMLElement,
+		private plugin: { settings: SmartVaultSettings; saveSettings(): Promise<void> },
+	) {
 		this.render();
 	}
 
 	private render(): void {
 		const zh = getLang().startsWith("zh");
-		const { contentEl } = this;
+		const { contentEl, plugin } = this;
+		const readOptions = () => ({ ...DEFAULT_DOCUMENT_OPTIONS, ...plugin.settings.documentConverter });
 		const input = contentEl.createEl("input", { attr: { type: "file", accept: ".txt,.docx,.ppt,.pptx,.pdf", multiple: "" } });
 		input.hidden = true;
 		const dropzone = contentEl.createEl("button", { cls: "semlink-document-dropzone", attr: { type: "button" } });
 		setIcon(dropzone.createSpan({ cls: "semlink-document-upload-icon" }), "upload");
 		dropzone.createSpan({ cls: "semlink-document-upload-title", text: zh ? "拖拽文件到这里，或点击选择" : "Drop files here, or click to choose" });
-		dropzone.createSpan({ cls: "semlink-document-upload-hint", text: "PDF · Word · PPT · TXT" });
+		const formats = dropzone.createSpan({ cls: "semlink-document-upload-hint" });
+		for (const [name, icon] of [["PDF", pdfIcon], ["Word", wordIcon], ["PPT", pptIcon], ["TXT", txtIcon]]) {
+			const format = formats.createSpan({ cls: "semlink-document-upload-format" });
+			format.createEl("img", { attr: { alt: "", src: fileIconSource(icon) } });
+			format.createSpan({ text: name });
+		}
 		const convertButton = contentEl.createEl("button", {
 			cls: "semlink-document-convert",
 			attr: { type: "button" },
 		});
-		convertButton.createSpan({ text: zh ? "立即转换" : "Convert now" });
+		convertButton.createSpan({ text: zh ? "转换" : "Convert" });
 		convertButton.disabled = true;
+		let pendingSettingsSave = Promise.resolve();
+		const settingsPanel = renderDocumentOptions(contentEl, readOptions(), plugin.settings.providers, async (key, value) => {
+			const previous = readOptions();
+			const next = { ...previous, [key]: value };
+			if (key === "outputFolder" || key === "attachmentFolder") documentFolder(next[key]);
+			plugin.settings.documentConverter = next;
+			const persist = pendingSettingsSave.then(async () => {
+				await plugin.saveSettings();
+			}).catch((error: unknown) => {
+				const current = readOptions();
+				if (current[key] === value) plugin.settings.documentConverter = { ...current, [key]: previous[key] };
+				throw error instanceof Error ? error : new Error(String(error));
+			});
+			pendingSettingsSave = persist.catch(() => {});
+			await persist;
+		}, zh);
 		const queue = contentEl.createDiv({ cls: "semlink-document-queue" });
 		queue.hidden = true;
 		queue.createEl("h3", { cls: "semlink-document-results-title", text: zh ? "待转换列表" : "Conversion queue" });
@@ -64,7 +97,7 @@ export class DocumentScreen {
 				const row = status.createDiv({ cls: "semlink-document-result" });
 				row.createEl("img", {
 					cls: "semlink-document-file-icon",
-					attr: { alt: "", src: `data:image/svg+xml,${encodeURIComponent(icon)}` },
+					attr: { alt: "", src: fileIconSource(icon) },
 				});
 				const label = row.createSpan({ cls: "semlink-document-file-label", text: file.name });
 				const actions = row.createDiv({ cls: "semlink-document-actions" });
@@ -89,25 +122,31 @@ export class DocumentScreen {
 		const convertPending = async (): Promise<void> => {
 			if (busy || !pending.length) return;
 			busy = true;
+			settingsPanel.open = false;
 			dropzone.disabled = true;
 			convertButton.disabled = true;
 			status.setAttribute("aria-busy", "true");
 			const removeButtons = status.querySelectorAll<HTMLButtonElement>(".semlink-document-remove");
 			removeButtons.forEach(button => { button.disabled = true; });
-			const destination = "Converted documents";
+			const options = readOptions();
 			try {
-				const existing = this.app.vault.getAbstractFileByPath(destination);
-				if (existing && !(existing instanceof TFolder)) throw new Error(`Folder path is a file: ${destination}`);
-				if (!existing) await this.app.vault.createFolder(destination);
+				validateDocumentOptions(options);
+				const destination = documentFolder(options.outputFolder);
+				await ensureDocumentFolder(this.app.vault, destination);
+				const prefix = destination ? `${destination}/` : "";
+				const ocr = createDocumentOcr(options, plugin.settings.providers);
 
 				for (const { file, row, label, actions } of pending.splice(0)) {
 					label.setText(`${file.name} · ${zh ? "正在转换…" : "Converting…"}`);
 					try {
 						const { convertDocument } = await import("./document-converter");
-						const markdown = await convertDocument(file.name, await file.arrayBuffer());
 						const base = file.name.replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]/g, "_") || "document";
-						let path = `${destination}/${base}.md`;
-						for (let n = 1; this.app.vault.getAbstractFileByPath(path); n++) path = `${destination}/${base} (${n}).md`;
+						let path = `${prefix}${base}.md`;
+						for (let n = 1; this.app.vault.getAbstractFileByPath(path); n++) path = `${prefix}${base} (${n}).md`;
+						const markdown = await convertDocument(file.name, await file.arrayBuffer(), {
+							ocr,
+							image: (data, type) => saveDocumentImage(this.app.vault, options, path, data, type),
+						});
 						const saved = await this.app.vault.create(path, markdown);
 						label.setText(saved.name);
 						row.addClass("is-complete");

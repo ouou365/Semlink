@@ -3957,7 +3957,7 @@ export class SemanticSearchView extends ItemView {
 		const host = this.messagesEl.createDiv({ cls: "semlink-search-welcome semlink-usage-screen" });
 		if (this.detailScreenKind === "documents") {
 			host.addClass("semlink-document-screen");
-			this.documentScreen = new DocumentScreen(this.app, host);
+			this.documentScreen = new DocumentScreen(this.app, host, this.plugin);
 		} else {
 			renderUsageDashboard(host, this.plugin);
 		}

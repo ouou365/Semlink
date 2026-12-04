@@ -44,7 +44,7 @@ const CHAT_RETRY_DELAYS_MS = [1000, 1500, 2000, 3000, 5000, 8000, 10000, 10000, 
  *  the default wire convention is appended by format. The "/" sentinel
  *  means the base IS the full endpoint — POSTs land on the bare URL with
  *  no suffix at all (Z.AI Coding CN's …/api/anthropic gateway). */
-function chatEndpoint(
+export function chatEndpoint(
 	baseUrl: string,
 	wirePath: string | undefined,
 	defaultSuffix: "/v1/chat/completions" | "/v1/messages",

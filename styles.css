@@ -2636,11 +2636,29 @@
     margin-bottom: 4px;
     border-radius: 12px;
     background: var(--background-modifier-hover);
+    color: var(--text-muted);
+}
+.semlink-document-dropzone:hover .semlink-document-upload-icon,
+.semlink-document-dropzone.is-dragover .semlink-document-upload-icon {
     color: var(--text-accent);
 }
 .semlink-document-upload-icon svg { width: 22px; height: 22px; }
 .semlink-document-upload-title { font-size: 15px; font-weight: 600; }
-.semlink-document-upload-hint { font-size: 12px; color: var(--text-muted); line-height: 1.5; }
+.semlink-document-upload-hint {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 4px 12px;
+    color: var(--text-muted);
+    font-size: 12px;
+    line-height: 1.5;
+}
+.semlink-document-upload-format {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+.semlink-document-upload-format img { width: 14px; height: 14px; }
 .semlink-document-queue {
     min-height: 0;
     margin-top: 16px;
@@ -8737,4 +8755,59 @@ body .semlink-msg-user::selection {
 }
 .semlink-note-version-preview .is-removed {
     color: var(--text-error);
+}
+
+.semlink-document-options {
+    margin-top: 8px;
+    background: transparent;
+}
+.semlink-document-options > .semlink-collapse-head {
+    gap: var(--sl-space-2, 8px);
+    list-style: none;
+}
+.semlink-document-options > .semlink-collapse-head::-webkit-details-marker {
+    display: none;
+}
+.semlink-document-options > .semlink-collapse-head:hover {
+    background: transparent;
+    color: var(--text-muted);
+}
+.semlink-document-options[open] > .semlink-collapse-head .semlink-collapse-chevron {
+    transform: rotate(90deg);
+}
+.semlink-document-options-body {
+    padding: 3px 12px 6px;
+    border-radius: 12px;
+    background: var(--background-primary);
+}
+.semlink-document-options .semlink-document-options-body .setting-item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 54%);
+    align-items: center;
+    column-gap: 12px;
+    min-height: 40px;
+    margin: 0;
+    padding: 5px 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+}
+.semlink-document-options-body .setting-item-info,
+.semlink-document-options-body .setting-item-control {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+}
+.semlink-document-options-body .setting-item-name {
+    font-size: 13px;
+    overflow-wrap: anywhere;
+}
+.semlink-document-options-body .setting-item-control :is(input, select) {
+    width: 100%;
+    min-width: 0;
+    height: 28px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 6px;
+    background-color: var(--background-primary-alt);
+    box-shadow: none;
 }

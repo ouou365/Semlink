@@ -1,3 +1,5 @@
+import type { DocumentOptions } from "./document-options";
+
 // ========================================
 // Semlink - Core Type Definitions
 // ========================================
@@ -304,6 +306,7 @@ export interface FeishuBotConfig {
 import type { LangSetting } from "./i18n";
 
 export interface SmartVaultSettings {
+	documentConverter?: DocumentOptions;
 	language: LangSetting;
 	/** Unified model-provider list — embedding and chat are not distinct
 	 *  provider kinds; each provider's models carry a kind tag. */
