@@ -1,7 +1,7 @@
 // ========================================
 // Semlink - Usage Store (Pro usage dashboard)
 // ========================================
-// Append-only local log of per-request chat token usage, persisted to a
+// Append-only local log of chat and embedding usage, persisted to a
 // standalone JSON file under the plugin's data directory (same pattern as
 // chat-history.ts). Records are capped; aggregation happens on read.
 // Recording runs for ALL users (it's the user's own local data) — only the
@@ -13,6 +13,8 @@ import { join } from "path";
 export interface UsageRecord {
 	ts: number;
 	model: string;
+	/** Old records without a kind are chat requests. */
+	kind?: "embedding";
 	/** Input (prompt) tokens, summed across all rounds of the request. */
 	inTok: number;
 	/** Output (completion) tokens. */
@@ -67,8 +69,7 @@ export interface UsageSummary {
 	allModels: string[];
 }
 
-/** Hard cap on stored records (drop oldest). ~5k requests is years of
- *  personal use; the file stays well under a megabyte. */
+/** Separate caps keep large indexing runs from evicting chat history. */
 const MAX_RECORDS = 5000;
 
 /** Beyond ~2 months of span, daily buckets get too dense to read — merge
@@ -78,6 +79,7 @@ const DAILY_BUCKET_LIMIT = 62;
 export class UsageStore {
 	private filePath: string;
 	private records: UsageRecord[] = [];
+	private embeddingRecords: UsageRecord[] = [];
 	private loaded = false;
 	private saveTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -87,25 +89,35 @@ export class UsageStore {
 
 	/** Load from disk once; later calls return the cache. */
 	async load(): Promise<UsageRecord[]> {
-		if (this.loaded) return this.records;
+		if (this.loaded) return this.combinedRecords();
 		try {
 			if (existsSync(this.filePath)) {
-				this.records = (JSON.parse(readFileSync(this.filePath, "utf-8")) as UsageRecord[]) || [];
+				const records = (JSON.parse(readFileSync(this.filePath, "utf-8")) as UsageRecord[]) || [];
+				this.records = records.filter(record => record.kind !== "embedding");
+				this.embeddingRecords = records.filter(record => record.kind === "embedding");
 			}
 		} catch {
 			this.records = [];
+			this.embeddingRecords = [];
 		}
 		this.loaded = true;
-		return this.records;
+		return this.combinedRecords();
+	}
+
+	private combinedRecords(): UsageRecord[] {
+		return this.embeddingRecords.length
+			? [...this.records, ...this.embeddingRecords].sort((a, b) => a.ts - b.ts)
+			: this.records;
 	}
 
 	/** Append one request's usage. Save is debounced (bursts of requests
 	 *  coalesce into one disk write). */
-	record(u: { model: string; promptTokens: number; completionTokens: number }): void {
-		if (!u.model || (u.promptTokens <= 0 && u.completionTokens <= 0)) return;
-		this.records.push({ ts: Date.now(), model: u.model, inTok: u.promptTokens, outTok: u.completionTokens });
-		if (this.records.length > MAX_RECORDS) {
-			this.records = this.records.slice(-MAX_RECORDS);
+	record(u: { model: string; promptTokens: number; completionTokens: number; kind?: UsageRecord["kind"] }): void {
+		if (!u.model || (u.kind !== "embedding" && u.promptTokens <= 0 && u.completionTokens <= 0)) return;
+		const records = u.kind === "embedding" ? this.embeddingRecords : this.records;
+		records.push({ ts: Date.now(), model: u.model, kind: u.kind, inTok: u.promptTokens, outTok: u.completionTokens });
+		if (records.length > MAX_RECORDS) {
+			records.splice(0, records.length - MAX_RECORDS);
 		}
 		if (this.saveTimer) window.clearTimeout(this.saveTimer);
 		this.saveTimer = window.setTimeout(() => void this.save(), 2000);
@@ -116,7 +128,7 @@ export class UsageStore {
 		try {
 			const dir = join(this.filePath, "..");
 			if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
-			writeFileSync(this.filePath, JSON.stringify(this.records), "utf-8");
+			writeFileSync(this.filePath, JSON.stringify(this.combinedRecords()), "utf-8");
 		} catch (e) {
 			console.error("[Semlink] Failed to save usage stats:", e);
 		}
@@ -124,6 +136,7 @@ export class UsageStore {
 
 	async clear(): Promise<void> {
 		this.records = [];
+		this.embeddingRecords = [];
 		await this.save();
 	}
 

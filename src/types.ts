@@ -663,7 +663,7 @@ export interface HistoryMessage {
 
 /** A full chat session (one "conversation thread"). */
 /** Project（检索范围限定，2026-11-16）：folders 为 vault 相对目录前缀
- *  （规范化带尾斜杠，如 "插件规划/"），问答检索只命中白名单内的笔记。
+ *  （规范化带尾斜杠，如 "插件规划/"），有值时限制检索范围，空数组代表全库。
  *  id 用 `p-${Date.now()}`；会话经 ChatSession.projectId 引用（悬空 id =
  *  回退全库）。 */
 export interface ProjectDef {

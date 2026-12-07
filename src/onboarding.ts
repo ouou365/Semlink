@@ -623,7 +623,7 @@ export function renderOnboarding(
  *  (✓ when passed, accent when active). Steps the user has already earned
  *  are clickable — `onJump(i)` fires for a tap on an unlocked, non-active
  *  step (backwards navigation only; never forward past the flow). */
-function renderStepper(
+export function renderStepper(
 	root: HTMLElement,
 	active: 1 | 2 | 3,
 	done: boolean,
@@ -654,10 +654,10 @@ function renderStepper(
 /** Step hero above the stepper — same visual language as the plain welcome:
  *  floating emoji badge, bold greeting, muted sub line (reuses the
  *  semlink-search-welcome-* classes). */
-function renderIntro(root: HTMLElement, mode: "chat" | "embed" = "chat"): void {
+export function renderIntro(root: HTMLElement, mode: "chat" | "embed" | "ocr" = "chat"): void {
 	const intro = root.createDiv({ cls: "semlink-guide-intro" });
 	// 嵌入流（RAG 开始配置）有自己的提示语：讲的是选嵌入模型，不是开始问答
-	const title = t(mode === "embed" ? "guideEmbedIntroTitle" : "guideIntroTitle");
+	const title = mode === "ocr" ? `📄 ${t("settingsOcrModel")}` : t(mode === "embed" ? "guideEmbedIntroTitle" : "guideIntroTitle");
 	const m = title.match(/^(\p{Extended_Pictographic})\s*(.*)$/u);
 	const emoji = m ? m[1] : "";
 	const greeting = m ? m[2] : title;
@@ -671,7 +671,7 @@ function renderIntro(root: HTMLElement, mode: "chat" | "embed" = "chat"): void {
 	intro.createDiv({ cls: "semlink-search-welcome-greeting", text: greeting });
 	intro.createDiv({
 		cls: "semlink-search-welcome-sub",
-		text: t(mode === "embed" ? "guideEmbedIntroSub" : "guideJourneySub"),
+		text: t(mode === "ocr" ? "ocrGuideVisionHint" : mode === "embed" ? "guideEmbedIntroSub" : "guideJourneySub"),
 	});
 }
 

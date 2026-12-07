@@ -335,9 +335,9 @@ html.toc-force .toc.has-toc{display:block;position:fixed;right:16px;left:auto;to
 <header class="pc-head">
 <div class="brand-row">${logoSvg.replace("<svg ", '<svg class="brand-logo" ')}<span class="brand-name">Semlink</span></div>
 <nav>
-<button class="theme-btn" id="tocToggle" data-ui-title="toc" aria-label="Outline" title="Outline" style="display:none">${tocIcon}</button>
-<button class="theme-btn" id="fsMinus" data-ui-title="fsMinus" aria-label="Smaller text" title="Smaller text"><span class="fs-btn">A−</span></button>
-<button class="theme-btn" id="fsPlus" data-ui-title="fsPlus" aria-label="Larger text" title="Larger text"><span class="fs-btn">A+</span></button>
+<button class="theme-btn" id="tocToggle" data-ui-label="toc" aria-label="Outline" style="display:none">${tocIcon}</button>
+<button class="theme-btn" id="fsMinus" data-ui-label="fsMinus" aria-label="Smaller text"><span class="fs-btn">A−</span></button>
+<button class="theme-btn" id="fsPlus" data-ui-label="fsPlus" aria-label="Larger text"><span class="fs-btn">A+</span></button>
 <button class="theme-btn" id="themeToggle" aria-label="Toggle theme"><span id="themeIconMoon" style="display:inline-flex">${moonIcon}</span><span id="themeIconSun" style="display:inline-flex">${sunIcon}</span></button>
 </nav>
 </header>
@@ -363,10 +363,10 @@ ${parts.join("\n")}
 			var v = d[el.getAttribute("data-ui")];
 			if (v) el.textContent = v;
 		});
-		/* 无文字的图标钮：title/aria 走 data-ui-title */
-		document.querySelectorAll("[data-ui-title]").forEach(function (el) {
-			var v = d[el.getAttribute("data-ui-title")];
-			if (v) { el.title = v; el.setAttribute("aria-label", v); }
+		/* Localize the accessible names of the icon buttons. */
+		document.querySelectorAll("[data-ui-label]").forEach(function (el) {
+			var v = d[el.getAttribute("data-ui-label")];
+			if (v) el.setAttribute("aria-label", v);
 		});
 	}
 	applyLang(lang || "en");
@@ -374,9 +374,6 @@ ${parts.join("\n")}
 	/* ── 字号 +/−：zoom 整卡等比缩放，localStorage 记住访问者偏好 ── */
 	function applyFs(z) {
 		document.documentElement.style.setProperty("--fs", String(z));
-		var t = Math.round(z * 100) + "%";
-		document.getElementById("fsPlus").title = t;
-		document.getElementById("fsMinus").title = t;
 	}
 	function currentFs() {
 		var v = 1;

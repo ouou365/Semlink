@@ -538,7 +538,7 @@ export class ChatClient {
 			: "\n" + t("promptVectorUnavailable");
 		// Project 范围行（2026-11-16）：工具层已硬过滤，这里告知模型边界
 		// ——防止它建议用户查阅范围外的笔记（那些对它不存在）。
-		const scopeLine = scope
+		const scopeLine = scope?.folders.length
 			? "\n" + t("promptProjectScope").replace("{name}", scope.name).replace("{folders}", scope.folders.map((f) => f.replace(/\/+$/, "")).join("、"))
 			: "";
 		const shared =

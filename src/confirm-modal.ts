@@ -19,6 +19,7 @@ export class ConfirmModal extends Modal {
 		private okText?: string,
 	) {
 		super(app);
+		this.modalEl.addClass("semlink-confirm-modal");
 	}
 
 	onOpen(): void {

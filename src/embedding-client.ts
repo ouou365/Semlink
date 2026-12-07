@@ -31,6 +31,7 @@ interface EmbedErrorBody {
 const EMBED_TIMEOUT_MS = 60_000;
 
 export class EmbeddingClient {
+	onUsage?: (usage: { model: string; promptTokens: number; completionTokens: number }) => void;
 	private provider: EmbeddingProvider;
 	private providerName: string;
 	private apiKey: string;
@@ -126,6 +127,7 @@ export class EmbeddingClient {
 				}
 
 				const start = Date.now();
+				const usageModel = `${this.providerName}/${this.model}`;
 				const response = await this.callApi(texts);
 				const elapsed = Date.now() - start;
 
@@ -138,11 +140,13 @@ export class EmbeddingClient {
 				// Success → reset failures
 				this.onSuccess();
 
-				return {
-					embeddings: response.data.map((d) => d.embedding),
-					totalTokens: response.usage.total_tokens,
-					responseMs: elapsed,
-				};
+				const embeddings = response.data.map((d) => d.embedding);
+				const reported = response.usage?.total_tokens ?? response.usage?.prompt_tokens ?? 0;
+				const totalTokens = Number.isFinite(reported) ? Math.max(0, reported) : 0;
+				try {
+					this.onUsage?.({ model: usageModel, promptTokens: totalTokens, completionTokens: 0 });
+				} catch { /* Keep a usage logging error from retrying the embedding request. */ }
+				return { embeddings, totalTokens, responseMs: elapsed };
 			} catch (error) {
 				lastError = error instanceof Error ? error : new Error(String(error));
 				const status = this.extractStatus(error as StatusError);

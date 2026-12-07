@@ -110,12 +110,12 @@ export class McpServer {
 		this.settings = settings;
 	}
 
-	start(): Promise<void> {
+	start(allowPortFallback = true): Promise<void> {
 		return new Promise((resolve, reject) => {
 			this.server = createServer((req, res) => { void this.handleRequest(req, res); });
 
 			this.server.on("error", (err: NodeJS.ErrnoException) => {
-				if (err.code === "EADDRINUSE") {
+				if (allowPortFallback && err.code === "EADDRINUSE" && this.settings.mcpPort < 65535) {
 					console.warn(`[Semlink] Port ${this.settings.mcpPort} in use, trying ${this.settings.mcpPort + 1}`);
 					this.settings.mcpPort++;
 					this.server!.listen(this.settings.mcpPort, "127.0.0.1");

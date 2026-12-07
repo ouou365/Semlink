@@ -1,25 +1,212 @@
 import { posix } from "path";
-import { loadPdfJs } from "obsidian";
+import { loadPdfJs, sanitizeHTMLToDom } from "obsidian";
 import { find, read } from "cfb";
 
 interface PdfViewport { width: number; height: number }
 
+export type PdfLayoutRegion =
+	| { category: "Picture"; bbox: [number, number, number, number] }
+	| { category: "Text"; text: string };
+
 interface DocumentConversionOptions {
-	ocr?: (image: string) => Promise<string>;
+	ocr?: (image: string) => Promise<PdfLayoutRegion[] | null>;
 	image?: (data: ArrayBuffer, contentType: string) => Promise<string>;
+	onProgress?: (completed: number, total: number) => void;
+	onPdfExtractingImages?: () => void;
+	onMarkdownChunk?: (chunk: string) => void;
+	waitIfPaused?: () => Promise<void>;
+}
+
+interface PdfImage {
+	width: number;
+	height: number;
+	kind?: number;
+	data?: Uint8Array | Uint8ClampedArray;
+	bitmap?: ImageBitmap;
+}
+
+interface PdfImageStore {
+	get(id: string, callback: (image: PdfImage | null) => void): void;
+}
+
+interface PdfPage {
+	getTextContent(): Promise<{ items: ({ str: string; hasEOL?: boolean } | { type: string })[] }>;
+	getOperatorList(): Promise<{ fnArray: number[]; argsArray: unknown[][] }>;
+	objs: PdfImageStore;
+	commonObjs: PdfImageStore;
+	getViewport(options: { scale: number }): PdfViewport;
+	render(options: { canvas: HTMLCanvasElement; canvasContext: CanvasRenderingContext2D; viewport: PdfViewport }): { promise: Promise<void> };
+	cleanup(): void;
 }
 
 interface PdfLoadingTask {
-	promise: Promise<{
-		numPages: number;
-		getPage(page: number): Promise<{
-			getTextContent(): Promise<{ items: ({ str: string; hasEOL?: boolean } | { type: string })[] }>;
-			getViewport(options: { scale: number }): PdfViewport;
-			render(options: { canvas: HTMLCanvasElement; canvasContext: CanvasRenderingContext2D; viewport: PdfViewport }): { promise: Promise<void> };
-			cleanup(): void;
-		}>;
-	}>;
+	promise: Promise<{ numPages: number; getPage(page: number): Promise<PdfPage> }>;
 	destroy(): Promise<void>;
+}
+
+interface PdfJs {
+	OPS: Record<string, number>;
+	getDocument(options: { data: Uint8Array }): PdfLoadingTask;
+}
+
+async function encodePdfImage(image: PdfImage): Promise<ArrayBuffer | undefined> {
+	const { width, height, bitmap, data, kind } = image;
+	if (!width || !height || (!bitmap && !data)) return;
+	const canvas = createEl("canvas");
+	canvas.width = width;
+	canvas.height = height;
+	try {
+		const context = canvas.getContext("2d");
+		if (!context) throw new Error("Could not decode an embedded PDF image.");
+		if (bitmap) {
+			context.drawImage(bitmap, 0, 0);
+		} else if (data && (kind === 1 || kind === 2 || kind === 3)) {
+			const pixels = context.createImageData(width, height);
+			if (kind === 3) {
+				pixels.data.set(data);
+			} else {
+				const stride = Math.ceil(width / 8);
+				for (let y = 0; y < height; y++) {
+					for (let x = 0; x < width; x++) {
+						const pixel = y * width + x;
+						const gray = kind === 1 ? ((data[y * stride + (x >> 3)] >> (7 - (x & 7))) & 1) * 255 : 0;
+						for (let channel = 0; channel < 3; channel++) {
+							pixels.data[pixel * 4 + channel] = kind === 1 ? gray : data[pixel * 3 + channel];
+						}
+						pixels.data[pixel * 4 + 3] = 255;
+					}
+				}
+			}
+			context.putImageData(pixels, 0, 0);
+		} else return;
+		const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/png"));
+		if (!blob) throw new Error("Could not encode an embedded PDF image.");
+		return await blob.arrayBuffer();
+	} finally {
+		canvas.width = 0;
+		canvas.height = 0;
+	}
+}
+
+async function convertPdfLayout(page: PdfPage, options: DocumentConversionOptions): Promise<string> {
+	if (!options.ocr) return "";
+	const base = page.getViewport({ scale: 1 });
+	const viewport = page.getViewport({ scale: Math.min(3, 2400 / Math.max(base.width, base.height)) });
+	const canvas = createEl("canvas");
+	canvas.width = Math.ceil(viewport.width);
+	canvas.height = Math.ceil(viewport.height);
+	try {
+		const context = canvas.getContext("2d");
+		if (!context) throw new Error("Could not render the PDF page.");
+		await page.render({ canvas, canvasContext: context, viewport }).promise;
+		await options.waitIfPaused?.();
+		const regions = await options.ocr(canvas.toDataURL("image/jpeg", 0.92));
+		await options.waitIfPaused?.();
+		if (!regions) {
+			if (!options.image) throw new Error("The OCR model returned invalid PDF layout JSON.");
+			options.onPdfExtractingImages?.();
+			const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/png"));
+			if (!blob) throw new Error("Could not preserve the original PDF page.");
+			const bytes = await blob.arrayBuffer();
+			await options.waitIfPaused?.();
+			return `![PDF page](${await options.image(bytes, "image/png")})`;
+		}
+		const blocks: string[] = [];
+		const picture = createEl("canvas");
+		try {
+			if (options.image && regions.some(region => region.category === "Picture")) options.onPdfExtractingImages?.();
+			for (const region of regions) {
+				if (region.category === "Text") {
+					blocks.push(region.text);
+					continue;
+				}
+				if (!options.image) continue;
+				await options.waitIfPaused?.();
+				const [left, top, right, bottom] = region.bbox;
+				const margin = 15;
+				const x = Math.floor(Math.max(0, left - margin) * canvas.width / 1000);
+				const paddedTop = Math.floor(Math.max(0, top - margin) * canvas.height / 1000);
+				const paddedBottom = Math.ceil(Math.min(1000, bottom + margin) * canvas.height / 1000);
+				const width = Math.ceil(Math.min(1000, right + margin) * canvas.width / 1000) - x;
+				// Keep vertical padding only through the blank space next to the figure.
+				// Nearby body text can otherwise leak into the crop as half a line.
+				const clearPadding = (start: number, end: number, step: 1 | -1): number => {
+					if (start === end) return start;
+					const first = step < 0 ? end : start;
+					const { data } = context.getImageData(x, first, width, Math.abs(end - start));
+					for (let edge = start; edge !== end; edge += step) {
+						const row = (step < 0 ? edge - 1 : edge) - first;
+						for (let pixel = row * width * 4; pixel < (row + 1) * width * 4; pixel += 4) {
+							if (data[pixel + 3] > 127 && Math.min(data[pixel], data[pixel + 1], data[pixel + 2]) < 200) return edge;
+						}
+					}
+					return end;
+				};
+				const topEdge = clearPadding(Math.floor(top * canvas.height / 1000), paddedTop, -1);
+				const bottomEdge = clearPadding(Math.ceil(bottom * canvas.height / 1000), paddedBottom, 1);
+				const trimClippedLine = (edge: number, direction: 1 | -1): number => {
+					const depth = Math.min(Math.floor(canvas.height * 0.025), Math.floor((bottomEdge - topEdge) / 8));
+					if (depth < 6) return edge;
+					const first = direction > 0 ? edge : edge - depth;
+					const { data } = context.getImageData(x, first, width, depth);
+					let blankRows = 0;
+					for (let offset = 0; offset < depth; offset++) {
+						const row = direction > 0 ? offset : depth - 1 - offset;
+						let ink = 0;
+						for (let pixel = row * width * 4; pixel < (row + 1) * width * 4; pixel += 4) {
+							if (data[pixel + 3] > 127 && Math.min(data[pixel], data[pixel + 1], data[pixel + 2]) < 200) ink++;
+						}
+						if (offset === 0 && ink < width * 0.02) return edge;
+						blankRows = ink ? 0 : blankRows + 1;
+						if (blankRows >= 5) return edge + direction * (offset - 1);
+					}
+					return edge;
+				};
+				const y = trimClippedLine(topEdge, 1);
+				const height = trimClippedLine(bottomEdge, -1) - y;
+				picture.width = width;
+				picture.height = height;
+				const crop = picture.getContext("2d");
+				if (!crop) throw new Error("Could not crop a PDF picture.");
+				crop.drawImage(canvas, x, y, width, height, 0, 0, width, height);
+				const blob = await new Promise<Blob | null>(resolve => picture.toBlob(resolve, "image/png"));
+				if (!blob) throw new Error("Could not encode a PDF picture.");
+				const bytes = await blob.arrayBuffer();
+				await options.waitIfPaused?.();
+				blocks.push(`![](${await options.image(bytes, "image/png")})`);
+			}
+			return blocks.filter(Boolean).join("\n\n");
+		} finally {
+			picture.width = 0;
+			picture.height = 0;
+		}
+	} finally {
+		canvas.width = 0;
+		canvas.height = 0;
+	}
+}
+
+async function extractPdfImages(page: PdfPage, ops: PdfJs["OPS"], options: DocumentConversionOptions): Promise<string[]> {
+	if (!options.image) return [];
+	const { fnArray, argsArray } = await page.getOperatorList();
+	const seen = new Set<string>();
+	const links: string[] = [];
+	for (const [index, op] of fnArray.entries()) {
+		const source = argsArray[index]?.[0];
+		let image: PdfImage | null;
+		if ((op === ops.paintImageXObject || op === ops.paintImageXObjectRepeat) && typeof source === "string") {
+			if (seen.has(source)) continue;
+			seen.add(source);
+			const store = source.startsWith("g_") ? page.commonObjs : page.objs;
+			image = await new Promise<PdfImage | null>(resolve => store.get(source, resolve));
+		} else if (op === ops.paintInlineImageXObject && source && typeof source === "object") {
+			image = source as PdfImage;
+		} else continue;
+		await options.waitIfPaused?.();
+		const bytes = image && await encodePdfImage(image);
+		if (bytes) links.push(`![](${await options.image(bytes, "image/png")})`);
+	}
+	return links;
 }
 
 function xml(source: string): Document {
@@ -90,11 +277,24 @@ export async function convertDocument(name: string, data: ArrayBuffer, options: 
 		});
 		if (imageError) throw imageError;
 		const service = new TurndownService({ headingStyle: "atx", codeBlockStyle: "fenced" });
+		const sources = new Map<string, string>();
 		service.addRule("tables", {
 			filter: "table",
 			replacement: (_content, node) => {
-				const rows = Array.from((node as HTMLTableElement).rows).map(row =>
-					Array.from(row.cells).map(cell => service.turndown(cell.innerHTML).replace(/\|/g, "\\|").replace(/\n/g, "<br>")));
+				const table = node as HTMLTableElement;
+				const cells = Array.from(table.rows, row => Array.from(row.cells));
+				if (cells.some(row => row.some(cell => cell.colSpan > 1 || cell.rowSpan !== 1))) {
+					const sanitized = sanitizeHTMLToDom(table.outerHTML).querySelector("table");
+					if (sanitized) {
+						for (const image of Array.from(sanitized.querySelectorAll("img"))) {
+							const source = sources.get(image.getAttribute("src") ?? "");
+							if (source) image.setAttribute("src", source);
+						}
+						return `\n\n${sanitized.outerHTML.replace(/\r?\n/g, "&#10;")}\n\n`;
+					}
+				}
+				const rows = cells.map(row => row.map(cell =>
+					service.turndown(cell.innerHTML).replace(/\|/g, "\\|").replace(/\n/g, "<br>")));
 				const width = Math.max(0, ...rows.map(row => row.length));
 				if (!width) return "";
 				const line = (row: string[]) => "| " + Array.from({ length: width }, (_, i) => row[i] ?? "").join(" | ") + " |";
@@ -102,7 +302,6 @@ export async function convertDocument(name: string, data: ArrayBuffer, options: 
 			},
 		});
 		if (options.image) {
-			const sources = new Map<string, string>();
 			for (const [index, entry] of embedded.entries()) {
 				sources.set(`https://semlink.invalid/converter-image/${index}`, await options.image(entry.data, entry.type));
 			}
@@ -123,7 +322,11 @@ export async function convertDocument(name: string, data: ArrayBuffer, options: 
 		const rels = xml(strFromU8(files["ppt/_rels/presentation.xml.rels"]));
 		const targets = new Map(Array.from(rels.getElementsByTagName("Relationship")).map(rel => [rel.getAttribute("Id"), rel.getAttribute("Target")!]));
 		const slides: string[] = [];
-		for (const slide of Array.from(presentation.getElementsByTagNameNS("*", "sldId"))) {
+		const slideIds = Array.from(presentation.getElementsByTagNameNS("*", "sldId"));
+		await options.waitIfPaused?.();
+		if (slideIds.length) options.onProgress?.(0, slideIds.length);
+		for (const slide of slideIds) {
+			await options.waitIfPaused?.();
 			const target = targets.get(slide.getAttribute("r:id"));
 			const path = target?.startsWith("/") ? target.slice(1) : posix.join("ppt", target ?? "");
 			if (!files[path]) throw new Error("PPTX 幻灯片缺失");
@@ -146,41 +349,42 @@ export async function convertDocument(name: string, data: ArrayBuffer, options: 
 				}
 			}
 			slides.push(`## ${slides.length + 1}\n\n${blocks.join("\n\n")}`);
+			await options.waitIfPaused?.();
+			options.onMarkdownChunk?.(slides[slides.length - 1]);
+			options.onProgress?.(slides.length, slideIds.length);
 		}
 		result = slides.join("\n\n---\n\n");
 	} else if (ext === "ppt") result = legacyPpt(data);
 	else if (ext === "pdf") {
-		const pdfjs = await loadPdfJs() as { getDocument(options: { data: Uint8Array }): PdfLoadingTask };
+		const pdfjs = await loadPdfJs() as PdfJs;
 		const task = pdfjs.getDocument({ data: new Uint8Array(data) });
 		try {
 			const pdf = await task.promise;
 			const pages: string[] = [];
+			await options.waitIfPaused?.();
+			if (pdf.numPages) options.onProgress?.(0, pdf.numPages);
 			for (let i = 1; i <= pdf.numPages; i++) {
+				await options.waitIfPaused?.();
 				const page = await pdf.getPage(i);
-				const content = await page.getTextContent();
-				let text = "";
-				for (const item of content.items) {
-					if ("str" in item) text += item.str + (item.hasEOL ? "\n" : " ");
-				}
+				let body = "";
 				try {
-					if (!text.trim() && options.ocr) {
-						const base = page.getViewport({ scale: 1 });
-						const viewport = page.getViewport({ scale: Math.min(2, 1600 / Math.max(base.width, base.height)) });
-						const canvas = createEl("canvas");
-						canvas.width = Math.ceil(viewport.width);
-						canvas.height = Math.ceil(viewport.height);
-						const context = canvas.getContext("2d");
-						if (!context) throw new Error("Could not render the PDF page.");
-						try {
-							await page.render({ canvas, canvasContext: context, viewport }).promise;
-							text = await options.ocr(canvas.toDataURL("image/jpeg", 0.88));
-						} finally {
-							canvas.width = 0;
-							canvas.height = 0;
-						}
+					if (options.ocr) {
+						body = await convertPdfLayout(page, options);
+					} else {
+						const { items } = await page.getTextContent();
+						const text = items.map(item => "str" in item ? item.str + (item.hasEOL ? "\n" : " ") : "").join("");
+						if (options.image) options.onPdfExtractingImages?.();
+						const images = await extractPdfImages(page, pdfjs.OPS, options);
+						body = [text.trim(), ...images].filter(Boolean).join("\n\n");
 					}
-					if (text.trim()) pages.push(`## ${i}\n\n${text.trim()}`);
 				} finally { page.cleanup(); }
+				await options.waitIfPaused?.();
+				if (body) {
+					const markdown = `## ${i}\n\n${body}`;
+					pages.push(markdown);
+					options.onMarkdownChunk?.(markdown);
+				}
+				options.onProgress?.(i, pdf.numPages);
 			}
 			if (!pages.length) throw new Error("PDF 没有可提取的文本，扫描件需要先进行 OCR");
 			result = pages.join("\n\n---\n\n");

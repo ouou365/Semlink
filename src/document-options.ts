@@ -1,4 +1,6 @@
-import { Notice, setIcon, Setting } from "obsidian";
+import { FuzzySuggestModal, Menu, Notice, setIcon, Setting, TFolder, type App } from "obsidian";
+import { t } from "./i18n";
+import type { OcrSelection } from "./document-ocr-setup";
 import type { ModelProvider } from "./types";
 
 export interface DocumentOptions {
@@ -27,14 +29,32 @@ export const DEFAULT_DOCUMENT_OPTIONS: DocumentOptions = {
 	ocrModel: "",
 };
 
+class DocumentFolderPicker extends FuzzySuggestModal<string> {
+	constructor(
+		app: App,
+		private paths: string[],
+		private rootLabel: string,
+		private choose: (path: string) => void,
+	) {
+		super(app);
+	}
+
+	getItems(): string[] { return this.paths; }
+	getItemText(path: string): string { return path || this.rootLabel; }
+	onChooseItem(path: string): void { this.choose(path); }
+}
+
 export function renderDocumentOptions(
+	app: App,
 	host: HTMLElement,
 	current: DocumentOptions,
 	providers: readonly ModelProvider[],
-	save: <K extends keyof DocumentOptions>(key: K, value: DocumentOptions[K]) => Promise<void>,
+	save: (changes: Partial<DocumentOptions>) => Promise<void>,
+	openOcrSetup: (apply: (selection: OcrSelection) => Promise<void>) => void,
 	zh: boolean,
 ): HTMLDetailsElement {
 	const panel = host.createEl("details", { cls: "semlink-document-options" });
+	panel.open = true;
 	const summary = panel.createEl("summary", { cls: "semlink-collapse-head" });
 	const chevron = summary.createSpan({ cls: "semlink-collapse-chevron", attr: { "aria-hidden": "true" } });
 	setIcon(chevron, "chevron-right");
@@ -49,7 +69,7 @@ export function renderDocumentOptions(
 		draft[key] = value;
 		update();
 		try {
-			await save(key, value);
+			await save({ [key]: value });
 		} catch (error) {
 			if (draft[key] === value) {
 				draft[key] = previous;
@@ -74,58 +94,88 @@ export function renderDocumentOptions(
 		});
 	};
 
-	field(body, "outputFolder", zh ? "Markdown 目录" : "Markdown folder");
-	const attachments = body.createDiv();
-	const oss = body.createDiv();
-	const updateImageFields = () => {
-		attachments.hidden = draft.imageMode !== "attachments";
-		oss.hidden = draft.imageMode !== "oss";
-	};
-	new Setting(body).setName(zh ? "图片保存方式" : "Image storage")
-		.addDropdown(dropdown => {
-			dropdown.selectEl.setAttribute("aria-label", zh ? "图片保存方式" : "Image storage");
-			dropdown.addOption("base64", zh ? "Base64 内嵌" : "Embed Base64");
-			dropdown.addOption("attachments", zh ? "附件文件夹" : "Attachment folder");
-			dropdown.addOption("oss", "Alibaba Cloud OSS");
-			dropdown.setValue(draft.imageMode).onChange(value => {
-				if (value === "base64" || value === "attachments" || value === "oss") {
-					void commit("imageMode", value, () => {
-						dropdown.setValue(draft.imageMode);
-						updateImageFields();
-					});
-				}
-			});
+	const setupRow = (name: string) => {
+		const row = body.createDiv({ cls: "semlink-row" });
+		const label = row.createDiv({ cls: "semlink-row-label" });
+		label.createDiv({ cls: "semlink-row-title", text: name });
+		const value = label.createDiv({ cls: "semlink-row-desc" });
+		const button = row.createDiv({ cls: "semlink-row-control" }).createEl("button", {
+			cls: "semlink-document-setup-button",
+			text: t("ragSetup"),
+			attr: { type: "button", "aria-label": name },
 		});
-	body.append(attachments, oss);
-	field(attachments, "attachmentFolder", zh ? "附件文件夹" : "Attachment folder");
+		return { row, value, button };
+	};
+
+	const folderField = (key: "outputFolder" | "attachmentFolder", name: string): HTMLElement => {
+		const rootLabel = zh ? "知识库根目录" : "Vault root";
+		const { row, value, button } = setupRow(name);
+		const update = () => {
+			const path = draft[key] || rootLabel;
+			value.setText(path);
+			value.title = path;
+		};
+		update();
+		button.addEventListener("click", () => {
+			const paths = new Set([draft[key], DEFAULT_DOCUMENT_OPTIONS[key]]);
+			for (const file of app.vault.getAllLoadedFiles()) {
+				if (file instanceof TFolder && !file.isRoot()) paths.add(file.path);
+			}
+			paths.delete("");
+			const picker = new DocumentFolderPicker(app, ["", ...[...paths].sort((a, b) => a.localeCompare(b))], rootLabel,
+				path => { void commit(key, path, update); });
+			picker.setPlaceholder(zh ? "搜索文件夹…" : "Search folders…");
+			picker.open();
+		});
+		return row;
+	};
+
+	folderField("outputFolder", zh ? "Markdown 目录" : "Markdown folder");
+	const storageLabels: Record<DocumentOptions["imageMode"], string> = {
+		base64: zh ? "Base64 内嵌" : "Embed Base64",
+		attachments: zh ? "附件文件夹" : "Attachment folder",
+		oss: "Alibaba Cloud OSS",
+	};
+	const storage = setupRow(zh ? "图片保存方式" : "Image storage");
+	const attachments = folderField("attachmentFolder", zh ? "附件文件夹" : "Attachment folder");
+	const oss = body.createDiv({ cls: "semlink-document-oss-fields" });
 	field(oss, "ossBucket", "OSS Bucket");
 	field(oss, "ossRegion", "OSS Region");
 	field(oss, "ossKeyId", "OSS AccessKey ID");
 	field(oss, "ossKeySecret", "OSS AccessKey Secret", true);
 	field(oss, "ossReadBase", zh ? "图片访问地址" : "Image URL base");
+	const updateImageFields = () => {
+		storage.value.setText(storageLabels[draft.imageMode]);
+		attachments.hidden = draft.imageMode !== "attachments";
+		oss.hidden = draft.imageMode !== "oss";
+	};
 	updateImageFields();
-
-	const model = body.createDiv();
-	new Setting(body).setName(zh ? "OCR 模型服务" : "OCR provider")
-		.addDropdown(dropdown => {
-			dropdown.selectEl.setAttribute("aria-label", zh ? "OCR 模型服务" : "OCR provider");
-			dropdown.selectEl.title = zh ? "启用后，无文本的 PDF 页面会发送给此服务" : "When enabled, PDF pages without text are sent to this provider";
-			dropdown.addOption("", zh ? "关闭" : "Off");
-			for (const provider of providers) {
-				if (provider.apiFormat === "openai" && !provider.disabled) dropdown.addOption(provider.id, provider.name);
-			}
-			if (draft.ocrProvider && !providers.some(provider => provider.id === draft.ocrProvider && !provider.disabled && provider.apiFormat === "openai")) {
-				dropdown.addOption(draft.ocrProvider, zh ? "服务不可用" : "Provider unavailable");
-			}
-			dropdown.setValue(draft.ocrProvider).onChange(value => {
-				void commit("ocrProvider", value, () => {
-					dropdown.setValue(draft.ocrProvider);
-					model.hidden = !draft.ocrProvider;
-				});
+	storage.button.addEventListener("click", () => {
+		const menu = new Menu().setUseNativeMenu(false);
+		for (const mode of ["attachments", "base64", "oss"] as const) {
+			menu.addItem(item => {
+				item.setTitle(storageLabels[mode]).setChecked(draft.imageMode === mode)
+					.onClick(() => { void commit("imageMode", mode, updateImageFields); });
 			});
-		});
-	body.append(model);
-	field(model, "ocrModel", zh ? "视觉模型 ID" : "Vision model ID");
-	model.hidden = !draft.ocrProvider;
+		}
+		const rect = storage.button.getBoundingClientRect();
+		menu.showAtPosition({ x: rect.left, y: rect.bottom + 4 }, storage.button.ownerDocument);
+	});
+
+	const ocr = setupRow(zh ? "OCR 模型服务" : "OCR provider");
+	const updateOcr = () => {
+		const provider = providers.find(item => item.id === draft.ocrProvider);
+		const value = draft.ocrProvider
+			? [draft.ocrModel, provider?.name ?? draft.ocrProvider].filter(Boolean).join(" · ")
+			: (zh ? "关闭" : "Off");
+		ocr.value.setText(value);
+		ocr.value.title = value;
+	};
+	updateOcr();
+	ocr.button.addEventListener("click", () => openOcrSetup(async selection => {
+		await save(selection);
+		Object.assign(draft, selection);
+		updateOcr();
+	}));
 	return panel;
 }

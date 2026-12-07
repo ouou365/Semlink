@@ -9,6 +9,8 @@
 
 import { ItemView, MarkdownRenderer, MarkdownView, WorkspaceLeaf, TFile, Vault, Notice, Menu, setIcon } from "obsidian";
 import { DocumentScreen, documentLabel } from "./document-screen";
+import { DEFAULT_DOCUMENT_OPTIONS } from "./document-options";
+import { renderDocumentOcrSetup, saveOcrSelection } from "./document-ocr-setup";
 import type { VectorStore } from "./vector-store";
 import type { EmbeddingClient } from "./embedding-client";
 import type { ChatClient, ThinkingStep, ContextBreakdown } from "./chat-client";
@@ -22,8 +24,9 @@ import { brandLogoOf, formatContextWindow } from "./settings-models";
 import { LicenseModal, LicenseInfoModal } from "./license-modal";
 import { UsageModal } from "./usage-modal";
 import { renderUsageDashboard } from "./usage-screen";
+import { renderShareScreen } from "./share-screen";
 import { closeAllGuideModals, guideInProgress, onboardingActive, renderGuideHub, renderOnboarding } from "./onboarding";
-import { renderSettingsTabInto, type SettingsTab, type SmartVaultSettingTab } from "./settings";
+import { renderSettingsTabInto, type SettingsDetail, type SettingsTab, type SmartVaultSettingTab } from "./settings";
 import type SmartVaultPlugin from "../main";
 import { SaveNoteModal } from "./save-note-modal";
 
@@ -181,29 +184,6 @@ function parseTranslationUnits(text: string): { units: string[]; rest: string } 
 	return { units, rest: cur.join("\n") };
 }
 
-/** Recency bucket for a session timestamp: today / yesterday / 3天前 /
- *  lastWeek / lastMonth / earlier. */
-function historyBucket(ts: number, now: number): string {
-	const DAY = 86400000;
-	const startOfToday = new Date(now).setHours(0, 0, 0, 0);
-	if (ts >= startOfToday) return "today";
-	if (ts >= startOfToday - DAY) return "yesterday";
-	if (ts >= now - 3 * DAY) return "daysAgo";
-	if (ts >= now - 7 * DAY) return "lastWeek";
-	if (ts >= now - 30 * DAY) return "lastMonth";
-	return "earlier";
-}
-
-/** i18n keys for the history group headers. */
-const HISTORY_GROUP_KEYS: Record<string, string> = {
-	today: "historyGroupToday",
-	yesterday: "historyGroupYesterday",
-	daysAgo: "historyGroupDaysAgo",
-	lastWeek: "historyGroupLastWeek",
-	lastMonth: "historyGroupLastMonth",
-	earlier: "historyGroupEarlier",
-};
-
 /** ZCode 式相对天数（条目行右缘）：今天 → 刚刚；≤30 天 → N 天；
  *  再往上按 30 天取整折算 N 个月。 */
 function historyDaysAgo(ts: number, now: number): string {
@@ -254,6 +234,7 @@ export class SemanticSearchView extends ItemView {
 	private drawerLang: string | null = null;
 	/** 弹窗宽度联动：当前监听 resize 的弹窗 window（换窗/回侧栏时换绑）。 */
 	private popoutResizeWin: Window | null = null;
+	private restorePopoutTitle: (() => void) | null = null;
 	private readonly onPopoutResize = (): void => this.refreshMainTabUI();
 	/** Upgrade ✨ entry in the header — visible only on the free tier. */
 	private upgradeBtnEl: HTMLElement | null = null;
@@ -366,9 +347,11 @@ export class SemanticSearchView extends ItemView {
 	} | null = null;
 	/** 抽屉「用量与统计」详情屏开关（2026-11-19 拍板）：与设置屏同占
 	 *  欢迎区、互斥；点击抽屉菜单行进入，返回条退出恢复对话/主页。 */
-	private usageScreenOpen = false;
+	private detailScreenOpen = false;
+	private detailSettingsScrollTop: number | null = null;
+	private detailHeaderEl?: HTMLElement;
 	private documentScreen?: DocumentScreen;
-	private detailScreenKind: "usage" | "documents" = "usage";
+	private detailScreenKind: "share" | SettingsDetail = "documents";
 	/** 主页任务清单状态（ZCode 式，2026-11-22）：× 收起（视图生命周期
 	 *  内不再出现）+ 换一批的排除集（当前展示的三个键）。 */
 	private sugDismissed = false;
@@ -397,7 +380,6 @@ export class SemanticSearchView extends ItemView {
 	private scrollBottomBtn: HTMLElement | null = null;
 	/** 输入卡（主页网格借居：updateCompactHeader 随主页态在 contentEl 与
 	 *  welcome-home 间搬移，见 2026-11-26 display:contents 清除改造）。 */
-	private footerEl: HTMLElement | null = null;
 	/** 回答操作双模式（2026-11-22 用户拍板）：内联行跟随各自气泡（完全
 	 *  展示时），长回答未完全展示 → dock 在消息区与输入卡之间兜底，镜像
 	 *  当前正在读的那个回答的操作。由 syncActionDock 随滚动切换。 */
@@ -538,7 +520,13 @@ export class SemanticSearchView extends ItemView {
 				new LicenseModal(this.app, this.plugin).open();
 			}
 		});
-		// 对话浮窗（设置左侧）：同一颗按钮双形态——侧栏/主区域实例弹出
+		const settingsBtn = rightIcons.createEl("button", {
+			cls: "semlink-search-icon-btn clickable-icon semlink-header-settings",
+			attr: { "aria-label": t("openSettings") },
+		});
+		setIcon(settingsBtn, "settings");
+		settingsBtn.addEventListener("click", () => this.openSettingsScreen());
+		// 对话浮窗（设置右侧）：同一颗按钮双形态——侧栏/主区域实例弹出
 		// （picture-in-picture-2），独立弹窗实例收回侧栏（minimize-2）。
 		// 两个方向都保留视图实例，当前会话/引导状态不丢；图标与提示由
 		// refreshMainTabUI 随所在位置切换。
@@ -593,7 +581,15 @@ export class SemanticSearchView extends ItemView {
 
 		// ── Input footer (bottom, fixed) ──
 		const footer = contentEl.createDiv({ cls: "semlink-search-footer" });
-		this.footerEl = footer;
+		const quickTools = footer.createDiv({ cls: "semlink-home-quick-tools" });
+		const converter = quickTools.createEl("button", {
+			cls: "semlink-home-quick-tool",
+			attr: { type: "button" },
+		});
+		setIcon(converter.createSpan({ cls: "semlink-home-quick-tool-icon", attr: { "aria-hidden": "true" } }), "file-output");
+		converter.createSpan({ cls: "semlink-home-quick-tool-label", text: documentLabel() });
+		converter.addEventListener("click", () => this.openDetailScreen("documents"));
+
 
 		// 模型选择器（原独立工具栏行）：现在直接挂到输入卡底部行左端——
 		// 工具栏整行删除，把一行高度还给内容。创建于卡片之后移动过去。
@@ -906,11 +902,6 @@ export class SemanticSearchView extends ItemView {
 			this.refreshMainTabUI();
 			this.adoptLeafWindow();
 		}));
-		// 冷启动尾部补一次头部/布局同步（2026-11-28 用户报「主页输入卡沉底」）：
-		// onOpen 里 renderWelcome（565 行附近）先于 footer 创建（602 行附近）
-		// 执行——主页网格的 footer 借居在 welcome 渲染时 this.footerEl 还是
-		// null，冷启动直落主页时没有任何后续 updateCompactHeader 调用，
-		// 输入卡滞留在 contentEl 底部。此刻全部元素已建齐，幂等补同步。
 		this.updateCompactHeader();
 	}
 
@@ -1041,6 +1032,7 @@ export class SemanticSearchView extends ItemView {
 	}
 
 	protected async onClose(): Promise<void> {
+		this.clearDocumentScreen();
 		// 引导弹窗是 app 级 DOM（挂 body）——宿主视图关闭时它们不会跟着走，
 		// 留在 body 上就是「重渲染后 modal 复活」的残留源，强杀。
 		closeAllGuideModals();
@@ -1057,6 +1049,10 @@ export class SemanticSearchView extends ItemView {
 		this.widthRO = null;
 		this.popoutResizeWin?.removeEventListener("resize", this.onPopoutResize);
 		this.popoutResizeWin = null;
+		this.restorePopoutTitle?.();
+		this.restorePopoutTitle = null;
+		this.settingsEmbed?.destroy();
+		this.settingsEmbed = null;
 		this.contentEl.empty();
 	}
 
@@ -1134,6 +1130,7 @@ export class SemanticSearchView extends ItemView {
 			return;
 		}
 
+		const project = this.plugin.settings.projects.find(item => item.id === this.activeProject?.id);
 		// Enter generating mode: abort controller for /stop-style cancellation;
 		// the send button immediately becomes the clickable stop button.
 		this.isGenerating = true;
@@ -1604,8 +1601,7 @@ export class SemanticSearchView extends ItemView {
 							// 行首思考图标与完成态 thought 行同款（brain）——
 							// 纯文本块裸行让人分不清这是思考还是掉版。
 							liveReasonEl = liveBody.createDiv({ cls: "semlink-live-reasoning" });
-							// 流式思考行图标同挂 "LLM" tooltip（与完成态一致）
-							this.prefixRowIcon(liveReasonEl, "brain", "", "LLM");
+							this.prefixRowIcon(liveReasonEl, "brain", "");
 						} else {
 							liveBody.appendChild(liveReasonEl);
 						}
@@ -1676,7 +1672,7 @@ export class SemanticSearchView extends ItemView {
 							pendingToolEl = liveBody.createDiv({
 								cls: "semlink-tool-call is-pending",
 							});
-							this.prefixRowIcon(pendingToolEl, this.toolIcon(toolName), this.toolArgText(args), toolName);
+							this.renderThinkingToolLabel(pendingToolEl, toolName, args);
 							if (followThinking) liveBody.scrollTop = liveBody.scrollHeight;
 						},
 					// Analysis/overview-heavy prompts get deeper reading.
@@ -1753,9 +1749,7 @@ export class SemanticSearchView extends ItemView {
 							(text) => showLiveReasoning(text),
 							// Project 检索范围（2026-11-16）：会话绑定项目时透传
 							// 到工具层 + 系统提示词。
-							this.activeProject
-								? { name: this.activeProject.name, folders: this.activeProject.folders }
-								: undefined,
+							project?.folders.length ? project : undefined,
 						);
 						const elapsedSec = thinkElapsedSec();
 						stopAnswerAnim();
@@ -2406,9 +2400,9 @@ export class SemanticSearchView extends ItemView {
 			this.dockMirrorTurn = null;
 		};
 		if (aTurns.length === 0) { hide(); return; }
-		// Reserve the dock's height before it appears, so it cannot cover
-		// the answer that triggered it (26px buttons + 4px top padding).
-		const readingBottom = viewport.bottom - (dock.hasClass("semlink-hidden") ? 30 : 0);
+		// The dock covers 26px for the buttons and 5px above them.
+		// Use the same reading boundary in both modes.
+		const readingBottom = viewport.bottom - 31;
 		let current: HTMLElement | null = null;
 		for (const turn of aTurns) {
 			if (turn.getBoundingClientRect().top >= readingBottom) break;
@@ -2861,7 +2855,7 @@ export class SemanticSearchView extends ItemView {
 			const row = popup.createDiv({ cls: "semlink-project-popup-row" });
 			row.toggleClass("is-active", this.activeProject?.id === p.id);
 			row.createSpan({ cls: "semlink-project-popup-name", text: p.name });
-			row.createSpan({ cls: "semlink-project-popup-meta", text: `${p.folders.length}` });
+			row.createSpan({ cls: "semlink-project-popup-meta", text: p.folders.length ? String(p.folders.length) : t("projectAllFolders") });
 			row.addEventListener("click", () => {
 				this.hideProjectPopup();
 				this.switchProject(p);
@@ -2941,6 +2935,7 @@ export class SemanticSearchView extends ItemView {
 				return;
 			}
 			if (!project) this.switchProject(saved);
+			else if (this.activeProject?.id === saved.id) this.activeProject = saved;
 			this.renderProjectChip();
 			// 抽屉项目行同步重渲（2026-11-25 用户报「保存后左侧项目名没变」
 			// ——编辑/新建只刷了 chip 徽章，抽屉行停在旧名；删除路径本有
@@ -3380,9 +3375,7 @@ export class SemanticSearchView extends ItemView {
 					// 「模型推理」，不带时长后缀——正文完整展示，无去重需求。
 					const box = container.createEl("details", { cls: "semlink-thinking-segment" });
 					seg.summary = box.createEl("summary", { cls: "semlink-thinking-segment-summary" });
-					// 图标 tooltip = "LLM"（各语言通用缩写，不进 locale）——
-					// 原先与行文字重复（模型推理），悬停无信息量（2026-11-18）。
-					this.prefixRowIcon(seg.summary, "brain", t("thinkingSegmentTitle"), "LLM");
+					this.prefixRowIcon(seg.summary, "brain", t("thinkingSegmentTitle"));
 					seg.seg = box;
 				}
 				// 段内思考行：剥前导空白，完整渲染（标题已是固定文案，无重复）。
@@ -3399,11 +3392,9 @@ export class SemanticSearchView extends ItemView {
 				this.closeThinkSegment(seg);
 				// Each tool call is one line by default; click to expand and
 				// see the full request args and response.
-				// 方法名不占文字（一行内全是参数语义），悬停图标以 tooltip
-				// 显示工具名（2026-11-18 用户拍板）。
 				const callDetails = container.createEl("details", { cls: "semlink-tool-call" });
 				const summary = callDetails.createEl("summary", { cls: "semlink-tool-call-summary" });
-				this.prefixRowIcon(summary, this.toolIcon(step.name), this.toolArgText(step.args), step.name);
+				this.renderThinkingToolLabel(summary, step.name, step.args);
 
 				callDetails.createDiv({ cls: "semlink-tool-call-label", text: t("searchToolRequest") });
 				callDetails.createEl("pre", { cls: "semlink-tool-call-pre", text: this.prettyJson(step.args) });
@@ -3463,20 +3454,24 @@ export class SemanticSearchView extends ItemView {
 	/** 行首原生图标（Lucide，替代 💭/🔧 emoji 前缀）：图标 inline-flex 贴
 	 *  首行、color 继承行色——is-pending 的运行态淡灰随行变色。文本 span
 	 *  挂 semlink-row-text 类，运行中的流光动画只上文本（图标不吃）。 */
-	private prefixRowIcon(row: HTMLElement, iconName: string, text: string, iconTitle?: string): void {
+	private prefixRowIcon(row: HTMLElement, iconName: string, text: string, iconLabel?: string): void {
 		const iconSpan = row.createSpan({ cls: "semlink-row-icon" });
 		setIcon(iconSpan, iconName);
-		// 悬停图标显示工具名（tooltip）——方法名不占行内文字后的轻量提示
-		if (iconTitle) {
-			iconSpan.setAttr("title", iconTitle);
-			iconSpan.setAttr("aria-label", iconTitle);
+		if (iconLabel) {
+			iconSpan.setAttr("role", "img");
+			iconSpan.setAttr("aria-label", iconLabel);
+		} else {
+			iconSpan.setAttr("aria-hidden", "true");
 		}
 		row.createSpan({ cls: "semlink-row-text", text });
 	}
 
-	/** 工具行参数文本：主参数（query/pattern/path）+ path 随行（grep 带
-	 *  path 过滤时一并显示，超长保留尾部文件名段）；方法名藏进图标
-	 *  tooltip 后，行内只剩参数语义（2026-11-18）。 */
+	private renderThinkingToolLabel(row: HTMLElement, name: string, args: unknown): void {
+		const detail = this.toolArgText(args);
+		this.prefixRowIcon(row, this.toolIcon(name), detail || name, detail ? name : undefined);
+	}
+
+	/** Use the primary argument as the preview. Full arguments remain in the tool details. */
 	private toolArgText(args: unknown): string {
 		const a = (args ?? {}) as Record<string, unknown>;
 		const str = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
@@ -3566,12 +3561,13 @@ export class SemanticSearchView extends ItemView {
 	 * hidden (setGuideChrome).
 	 */
 	private renderWelcome(): void {
+		this.detailHeaderEl?.remove();
 		// 每次渲染先清掉遗留的引导弹窗（app 级 DOM 不随视图重排走——半途
 		// 的 BAAI endpoint 弹窗曾因此在重渲染后「复活」，见 onboarding.ts
 		// 引导弹窗生命周期注释）。设置页正常使用的共享 modal（AddProvider/
 		// AddModel）不经 openGuideModal 登记，不受影响。
 		closeAllGuideModals();
-		this.pushTrace(`renderWelcome mode=${this.settingsMode ? "settings" : this.usageScreenOpen ? "usage" : this.guideModeActive() ? "guide" : "home"}`);
+		this.pushTrace(`renderWelcome mode=${this.settingsMode ? "settings" : this.detailScreenOpen ? this.detailScreenKind : this.guideModeActive() ? "guide" : "home"}`);
 		// 离开主页先摘 ZCode 式主页网格开关（2026-11-22）：设置/用量/引导
 		// 分支提前 return、不经过 updateCompactHeader——残留类会把
 		// .semlink-search-messages 变 display:contents，屏幕内容被网格
@@ -3590,16 +3586,16 @@ export class SemanticSearchView extends ItemView {
 		// icon (guideRequested), or while a run is mid-flight (the first
 		// saved key would otherwise make onboardingActive() drop the guide).
 		// 设置屏/用量统计屏打开中：占据同一块欢迎区，引导 chrome 让位。
-		const guideMode = this.guideModeActive() && !this.settingsMode && !this.usageScreenOpen;
+		const guideMode = this.guideModeActive() && !this.settingsMode && !this.detailScreenOpen;
 		this.setGuideChrome(guideMode);
-		this.setSettingsChrome(this.settingsMode || this.usageScreenOpen);
+		this.setSettingsChrome(this.settingsMode || this.detailScreenOpen);
 
 		if (this.settingsMode) {
 			this.renderSettingsScreen();
 			return;
 		}
-		if (this.usageScreenOpen) {
-			this.renderUsageScreen();
+		if (this.detailScreenOpen) {
+			this.renderDetailScreen();
 			return;
 		}
 		if (guideMode) {
@@ -3737,10 +3733,6 @@ export class SemanticSearchView extends ItemView {
 		// i18n string: "emoji line1\nline2" — the leading emoji becomes a
 		// floating badge, the rest the primary greeting, then the care note.
 		const lines = t(key).split("\n");
-		// ZCode 式主页（2026-11-22 拍板）：问候语 → 输入框 → 任务清单 垂直
-		// 成组居中，输入框落位页面中部吸引提问。-home 标记类 + contentEl
-		// 网格（.semlink-welcome-center）把真实 footer 排进问候语与清单
-		// 之间，DOM 原地不动（display:contents 链，见 styles.css）。
 		const welcome = this.messagesEl.createDiv({ cls: "semlink-search-welcome semlink-search-welcome-home" });
 		const hero = welcome.createDiv({ cls: "semlink-search-welcome-hero" });
 
@@ -3769,14 +3761,6 @@ export class SemanticSearchView extends ItemView {
 		}
 
 		this.updateHomeIconVisibility();
-		// 主页网格借居 footer（2026-11-26 display:contents 清除改造）：网格
-		// 容器下沉到 welcome-home 后，输入卡作为 grid area input 参与——
-		// 归位由 updateCompactHeader 随主页态统一处理（本行先借居，随后
-		// updateCompactHeader 的同一谓词逻辑会确认/保持）。
-		const homeGrid = this.messagesEl.querySelector(".semlink-search-welcome-home");
-		if (homeGrid && this.footerEl && this.footerEl.parentElement !== homeGrid) {
-			homeGrid.appendChild(this.footerEl);
-		}
 		// Welcome screen: subtitle/scroll-button states re-evaluated.
 		this.updateCompactHeader();
 	}
@@ -3800,15 +3784,15 @@ export class SemanticSearchView extends ItemView {
 	 *  modelTab 是旧布尔入口，等价 tab:"model"。 */
 	private openSettingsScreen(opts?: { tab?: SettingsTab; modelTab?: boolean }): void {
 		this.pushTrace(`openSettingsScreen tab=${String(opts?.tab ?? opts?.modelTab ? "model" : "default")}`);
-		// 用量统计屏与设置屏互斥（防御：常显抽屉在统计屏上仍可见）
-		if (this.usageScreenOpen) this.closeUsageScreen();
+		this.detailSettingsScrollTop = null;
 		this.settingsInitialTab = opts?.tab ?? (opts?.modelTab ? "model" : undefined);
-		const onHome = !!this.messagesEl.querySelector(".semlink-search-welcome");
-		this.settingsConvSnapshot = onHome ? null : {
-			sessionId: this.currentSessionId,
-			firstQuestion: this.firstQuestion,
-			messages: [...this.currentMessages],
-		};
+		if (this.detailScreenOpen) {
+			this.detailScreenOpen = false;
+		} else if (!this.settingsMode) {
+			this.captureDetailReturn();
+		}
+		this.settingsEmbed?.destroy();
+		this.settingsEmbed = null;
 		this.settingsMode = true;
 		this.messagesEl.empty();
 		this.renderWelcome();
@@ -3881,38 +3865,59 @@ export class SemanticSearchView extends ItemView {
 		});
 		// 语言切换按钮已撤（用户拍板"设置页去掉这个"）：语言入口只留
 		// Base 页偏好组的下拉。
-		const host = this.messagesEl.createDiv({ cls: "semlink-search-welcome semlink-settings-screen" });
-		this.settingsEmbed = renderSettingsTabInto(host, this.plugin, this.settingsInitialTab);
+		const host = this.messagesEl.createDiv({ cls: "semlink-search-welcome semlink-settings-screen semlink-settings-page" });
+		this.settingsEmbed = renderSettingsTabInto(host, this.plugin, {
+			tab: this.settingsInitialTab,
+			openFeature: (feature) => this.openSettingsDetail(feature),
+		});
 	}
 
-	/** 打开视图内用量与统计详情屏（抽屉「用量与统计」入口，2026-11-19
-	 *  拍板）：会话进行中先快照当前对话，退出原样恢复——机制与设置屏
-	 *  同构，快照字段共用（两屏互斥，同一时刻只有一方持有）。 */
-	private openUsageScreen(kind: "usage" | "documents" = "usage"): void {
-		this.pushTrace("openUsageScreen");
-		if (this.usageScreenOpen) {
-			this.detailScreenKind = kind;
-			this.messagesEl.empty();
-			this.renderWelcome();
-			return;
-		}
-		if (this.settingsMode) this.closeSettingsScreen();
+	private captureDetailReturn(): void {
 		const onHome = !!this.messagesEl.querySelector(".semlink-search-welcome");
 		this.settingsConvSnapshot = onHome ? null : {
 			sessionId: this.currentSessionId,
 			firstQuestion: this.firstQuestion,
 			messages: [...this.currentMessages],
 		};
+	}
+
+	openSettingsDetail(feature: SettingsDetail): void {
+		this.openDetailScreen(feature, true);
+	}
+
+	private openDetailScreen(kind: SemanticSearchView["detailScreenKind"], returnToSettings = false): void {
+		this.pushTrace(`openDetailScreen kind=${kind}`);
+		if (this.detailScreenOpen && this.detailScreenKind === kind) return;
+		this.detailSettingsScrollTop = returnToSettings
+			? this.messagesEl.querySelector(".semlink-settings-panel")?.scrollTop ?? 0
+			: null;
+		if (this.settingsMode) {
+			this.settingsMode = false;
+			this.settingsInitialTab = undefined;
+		} else if (!this.detailScreenOpen) {
+			this.captureDetailReturn();
+		}
+		this.settingsEmbed?.destroy();
+		this.settingsEmbed = null;
 		this.detailScreenKind = kind;
-		this.usageScreenOpen = true;
+		this.detailScreenOpen = true;
 		this.messagesEl.empty();
 		this.renderWelcome();
 	}
 
-	private closeUsageScreen(): void {
-		this.pushTrace(`closeUsageScreen snap=${this.settingsConvSnapshot ? "yes" : "no"}`);
-		this.usageScreenOpen = false;
-		this.documentScreen = undefined;
+	private closeDetailScreen(): void {
+		if (this.detailSettingsScrollTop !== null) {
+			const scrollTop = this.detailSettingsScrollTop;
+			this.openSettingsScreen({ tab: "general" });
+			const panel = this.messagesEl.querySelector(".semlink-settings-panel");
+			if (panel) panel.scrollTop = scrollTop;
+			return;
+		}
+		this.detailHeaderEl?.remove();
+		this.pushTrace(`closeDetailScreen snap=${this.settingsConvSnapshot ? "yes" : "no"}`);
+		this.detailScreenOpen = false;
+		this.settingsEmbed?.destroy();
+		this.settingsEmbed = null;
 		this.setSettingsChrome(false);
 		this.messagesEl.empty();
 		const snap = this.settingsConvSnapshot;
@@ -3931,10 +3936,12 @@ export class SemanticSearchView extends ItemView {
 		this.renderWelcome();
 	}
 
-	/** Render the usage page with its own header and dashboard. */
-	private renderUsageScreen(): void {
+	/** Render the selected sidebar page with its own header. */
+	private renderDetailScreen(): void {
 		// Keep the heading centered independently of the side buttons.
-		const corners = this.messagesEl.createDiv({ cls: "semlink-search-header semlink-guide-corners semlink-settings-corners semlink-usage-corners" });
+		const corners = this.contentEl.createDiv({ cls: "semlink-search-header semlink-settings-corners semlink-usage-corners" });
+		this.contentEl.insertBefore(corners, this.messagesEl);
+		this.detailHeaderEl = corners;
 		const leftSide = corners.createDiv({ cls: "semlink-search-header-side" });
 		const backBtn = leftSide.createEl("button", {
 			cls: "semlink-search-icon-btn clickable-icon",
@@ -3942,24 +3949,51 @@ export class SemanticSearchView extends ItemView {
 		});
 		setIcon(backBtn, "arrow-left");
 		backBtn.addEventListener("click", () => {
-			this.closeUsageScreen();
+			if (this.detailScreenKind === "documents" && this.documentScreen?.closeOcrSetup()) return;
+			this.closeDetailScreen();
 		});
 		const brandGroup = corners.createDiv({ cls: "semlink-search-brand-group" });
-		brandGroup.createSpan({ cls: "semlink-search-brand", text: this.detailScreenKind === "documents" ? documentLabel() : t("usageStatsEntry") });
+		const titles = {
+			documents: documentLabel(),
+			ocr: t("settingsOcrModel"),
+			share: t("tabShare"),
+			usage: t("usageStatsEntry"),
+		};
+		const titleText = titles[this.detailScreenKind];
+		const title = brandGroup.createSpan({ cls: "semlink-search-brand", text: titleText });
 		const rightSide = corners.createDiv({ cls: "semlink-search-header-side semlink-search-header-right" });
 		const popoutLabel = t(this.inPopoutWindow() ? "dockBackWindow" : "popOutWindow");
 		const popoutButton = rightSide.createEl("button", {
 			cls: "semlink-search-icon-btn clickable-icon semlink-usage-popout",
-			attr: { "aria-label": popoutLabel, title: popoutLabel },
+			attr: { "aria-label": popoutLabel },
 		});
 		setIcon(popoutButton, "picture-in-picture-2");
 		popoutButton.addEventListener("click", () => this.togglePopout());
+		const updateOcrHeading = (open: boolean): void => {
+			title.setText(open ? (getLang().startsWith("zh") ? "OCR 配置" : "OCR setup") : documentLabel());
+		};
+		if (this.detailScreenKind === "documents" && this.documentScreen) {
+			this.documentScreen.attach(this.messagesEl, updateOcrHeading);
+			return;
+		}
 		const host = this.messagesEl.createDiv({ cls: "semlink-search-welcome semlink-usage-screen" });
 		if (this.detailScreenKind === "documents") {
 			host.addClass("semlink-document-screen");
-			this.documentScreen = new DocumentScreen(this.app, host, this.plugin);
+			this.documentScreen = new DocumentScreen(this.app, host, this.plugin, updateOcrHeading);
+		} else if (this.detailScreenKind === "ocr") {
+			host.addClass("semlink-document-screen");
+			const setup = host.createDiv({ cls: "semlink-ocr-setup" });
+			const { settings } = this.plugin;
+			renderDocumentOcrSetup(setup, { ...DEFAULT_DOCUMENT_OPTIONS, ...settings.documentConverter }, settings.providers, async selection => {
+				await saveOcrSelection(this.plugin, selection);
+				if (setup.isConnected) this.closeDetailScreen();
+			});
+		} else if (this.detailScreenKind === "usage") {
+			host.addClass("semlink-statistics-screen");
+			renderUsageDashboard(host.createDiv({ cls: "semlink-usage-dashboard" }), this.plugin);
 		} else {
-			renderUsageDashboard(host, this.plugin);
+			host.addClass("semlink-share-screen");
+			renderShareScreen(host, this.plugin);
 		}
 	}
 
@@ -4066,10 +4100,13 @@ export class SemanticSearchView extends ItemView {
 
 	/** Re-render language-dependent UI after a language switch (settings). */
 	refreshLanguage(): void {
+		this.contentEl.querySelector(".semlink-home-quick-tool-label")?.setText(documentLabel());
 		// Input placeholder.
 		this.inputEl.setAttr("data-placeholder", t("searchPlaceholder"));
 		this.inputEl.setAttr("aria-label", t("searchPlaceholder"));
-		// Header icon tooltips.
+		// Header icon accessible names.
+		const settingsBtn = this.headerRightIconsEl.querySelector(".semlink-header-settings");
+		settingsBtn?.setAttr("aria-label", t("openSettings"));
 		if (this.menuBtnEl) {
 			this.menuBtnEl.setAttr("aria-label", t("historyTitle"));
 		}
@@ -4162,7 +4199,7 @@ export class SemanticSearchView extends ItemView {
 
 	private doNewChat(): void {
 		this.pushTrace("doNewChat");
-		this.exitSettingsAndUsageForChat();
+		this.exitSettingsAndDetailForChat();
 		this.startNewSession();
 		this.messagesEl.empty();
 		this.statusEl.textContent = "";
@@ -4292,11 +4329,17 @@ export class SemanticSearchView extends ItemView {
 		return msg;
 	}
 
+	private clearDocumentScreen(): void {
+		this.documentScreen?.dispose();
+		this.documentScreen = undefined;
+	}
+
 	/** Direct chat navigation discards the return snapshot from settings or usage. */
-	private exitSettingsAndUsageForChat(): void {
-		if (!this.settingsMode && !this.usageScreenOpen) return;
+	private exitSettingsAndDetailForChat(): void {
+		if (!this.settingsMode && !this.detailScreenOpen) return;
+		this.detailHeaderEl?.remove();
 		this.settingsMode = false;
-		this.usageScreenOpen = false;
+		this.detailScreenOpen = false;
 		this.settingsInitialTab = undefined;
 		this.settingsEmbed?.destroy();
 		this.settingsEmbed = null;
@@ -4308,7 +4351,7 @@ export class SemanticSearchView extends ItemView {
 	private async loadSession(session: ChatSession): Promise<void> {
 		const stack = (new Error().stack ?? "").split("\n").slice(2, 6).map((s) => s.trim().replace(/^at /, "")).join(" <- ");
 		this.pushTrace(`loadSession id=${String(session.id).slice(0, 8)} exitSettings=${this.settingsMode} via=${stack.slice(0, 160)}`);
-		this.exitSettingsAndUsageForChat();
+		this.exitSettingsAndDetailForChat();
 		if (this.guideModeActive()) {
 			this.guideRequested = false;
 			this.guideDismissed = true;
@@ -4450,17 +4493,10 @@ export class SemanticSearchView extends ItemView {
 		});
 		const header = drawer.createDiv({ cls: "semlink-history-header" });
 		const titleEl = header.createDiv({ cls: "semlink-history-title", text: t("historyTitle") });
-		// 头部图标行（2026-11-18 拍板，参考 WorkBuddy 侧栏）：搜索收纳成
-		// 🔍 图标（点击展开/收起搜索行）；归档入口收进下方「更多」菜单行。
 		let view: "main" | "archive" = "main";
-		const searchToggleBtn = header.createEl("button", {
-			cls: "semlink-history-head-btn clickable-icon",
-			attr: { "aria-label": t("historySearch") },
-		});
-		setIcon(searchToggleBtn, "search");
 		const sidebarBtn = header.createEl("button", {
 			cls: "semlink-search-icon-btn clickable-icon",
-			attr: { "aria-label": t("close"), title: t("close") },
+			attr: { "aria-label": t("close") },
 		});
 		setIcon(sidebarBtn, persistent ? "panel-left-close" : "x");
 		const closeBtn = persistent ? null : sidebarBtn;
@@ -4471,12 +4507,12 @@ export class SemanticSearchView extends ItemView {
 			});
 		}
 
-		// ── 菜单行（2026-11-18 二次拍板，参考豆包侧栏）：新对话/更多为
-		// 平铺行（无框图标+文字），替掉盒子 pill 与头部 ⋯ 图标。「更多」
-		// 行内展开收纳「归档对话」（豆包「更多 >」同构）。
 		const menuRows = drawer.createDiv({ cls: "semlink-history-menu-rows" });
-		const drawerNewChat = menuRows.createDiv({ cls: "semlink-history-menu-row" });
-		const rowIcon = drawerNewChat.createSpan({ cls: "semlink-history-menu-row-icon" });
+		const drawerNewChat = menuRows.createEl("button", {
+			cls: "semlink-history-new-task",
+			attr: { type: "button" },
+		});
+		const rowIcon = drawerNewChat.createSpan({ cls: "semlink-history-menu-row-icon", attr: { "aria-hidden": "true" } });
 		setIcon(rowIcon, "message-square-plus");
 		drawerNewChat.createSpan({ cls: "semlink-search-newchat-label", text: t("searchNewChat") });
 		drawerNewChat.addEventListener("click", () => {
@@ -4490,90 +4526,100 @@ export class SemanticSearchView extends ItemView {
 		});
 		this.newChatPillEl = drawerNewChat;
 
-		const documentRow = menuRows.createDiv({ cls: "semlink-history-menu-row" });
-		setIcon(documentRow.createSpan({ cls: "semlink-history-menu-row-icon" }), "file-output");
-		documentRow.createSpan({ cls: "semlink-history-menu-row-label", text: documentLabel() });
-		documentRow.addEventListener("click", () => {
+		const shareRow = menuRows.createDiv({ cls: "semlink-history-menu-row" });
+		setIcon(shareRow.createSpan({ cls: "semlink-history-menu-row-icon" }), "share-2");
+		shareRow.createSpan({ cls: "semlink-history-menu-row-label", text: t("tabShare") });
+		shareRow.addEventListener("click", () => {
 			if (!persistent) closeBtn?.click();
-			this.openUsageScreen("documents");
-		});
-
-		const usageEntryRow = menuRows.createDiv({ cls: "semlink-history-menu-row" });
-		const usageIcon = usageEntryRow.createSpan({ cls: "semlink-history-menu-row-icon" });
-		setIcon(usageIcon, "gauge");
-		usageEntryRow.createSpan({ cls: "semlink-history-menu-row-label", text: t("usageStatsEntry") });
-		usageEntryRow.addEventListener("click", () => {
-			if (persistent) {
-				this.openUsageScreen();
-			} else {
-				// 浮层抽屉：先收起再进屏，避免抽屉挡住统计画面
-				closeBtn?.click();
-				this.openUsageScreen();
-			}
+			this.openDetailScreen("share");
 		});
 
 		let freeLimit: number | null = null;
 		let pro = false;
 
-		// The search input is created ONCE and only shown/hidden by render() —
-		// re-creating it on each keystroke breaks CJK IME composition (the
-		// element the IME is typing into gets replaced mid-composition).
-		// 搜索行默认收纳（🔍 展开，2026-11-18 拍板）；收起时清掉未完查询，
-		// 避免「看不见但仍在过滤」的错觉。
-		const tools = drawer.createDiv({ cls: "semlink-history-tools semlink-hidden" });
-		// 搜索行置于菜单行（新对话/更多）之上（2026-11-18 用户拍板）：
-		// 创建顺序在菜单行之后，DOM 位置插到其前。
-		drawer.insertBefore(tools, menuRows);
-		const toggleSearch = (): void => {
-			const opening = tools.hasClass("semlink-hidden");
-			tools.toggleClass("semlink-hidden", !opening);
-			searchToggleBtn.toggleClass("is-active", opening);
-			if (opening) searchInput.focus();
-			else if (query) {
-				searchInput.value = "";
-				query = "";
-				render();
-			}
-		};
-		searchToggleBtn.addEventListener("click", (e) => {
-			e.stopPropagation();
-			toggleSearch();
+		const historyList = drawer.createDiv({ cls: "semlink-history-list" });
+		const projectHeader = historyList.createDiv({ cls: "semlink-history-group semlink-history-folders-head" });
+		const sectionToggle = projectHeader.createEl("button", {
+			cls: "semlink-history-section-toggle",
+			attr: { type: "button", "aria-expanded": "true" },
 		});
-		let query = "";
-		let composing = false;
-		let projectsCollapsed = false;
-		let conversationsCollapsed = false;
+		sectionToggle.createSpan({ cls: "semlink-history-folder-name", text: t("historyGroupConversations") });
+		const sectionChevron = sectionToggle.createSpan({ cls: "semlink-history-folder-chev", attr: { "aria-hidden": "true" } });
+		const actions = projectHeader.createDiv({ cls: "semlink-history-section-actions" });
+		const action = (icon: string, label: string): HTMLButtonElement => {
+			const button = actions.createEl("button", {
+				cls: "semlink-history-head-btn clickable-icon",
+				attr: { type: "button", "aria-label": label },
+			});
+			setIcon(button, icon);
+			return button;
+		};
+		const archiveToggle = action("archive", t("historyArchiveEntry"));
+		const searchToggle = action("search", t("historySearch"));
+		searchToggle.setAttr("aria-expanded", "false");
+		const addProject = action("plus", t("projectNew"));
+
+		// Keep the search input mounted while results re-render so CJK IME composition survives.
+		const tools = historyList.createDiv({ cls: "semlink-history-tools semlink-hidden" });
 		const searchInput = tools.createEl("input", {
 			cls: "semlink-history-search",
 			attr: { type: "text", placeholder: t("historySearch"), "aria-label": t("historySearch") },
 		});
+		const list = historyList.createDiv();
+		let query = "";
+		let composing = false;
+		let sectionCollapsed = false;
+		const setSearchOpen = (open: boolean): void => {
+			tools.toggleClass("semlink-hidden", !open);
+			searchToggle.toggleClass("is-active", open);
+			searchToggle.setAttr("aria-expanded", String(open));
+			if (open) searchInput.focus();
+			else {
+				query = "";
+				composing = false;
+				searchInput.value = "";
+			}
+		};
+		searchToggle.addEventListener("click", () => {
+			setSearchOpen(tools.hasClass("semlink-hidden"));
+			render();
+		});
+		archiveToggle.addEventListener("click", () => {
+			setSearchOpen(false);
+			view = view === "archive" ? "main" : "archive";
+			render();
+		});
+		sectionToggle.addEventListener("click", () => {
+			if (view === "archive" || query) {
+				view = "main";
+				setSearchOpen(false);
+			} else {
+				sectionCollapsed = !sectionCollapsed;
+			}
+			render();
+		});
+		addProject.addEventListener("click", () => createHistoryProject());
 		const applySearch = (): void => {
 			query = searchInput.value.trim().toLowerCase();
-			if (view !== "main") view = "main";
+			view = "main";
 			render();
 		};
 		searchInput.addEventListener("compositionstart", () => { composing = true; });
 		searchInput.addEventListener("compositionend", () => { composing = false; applySearch(); });
 		searchInput.addEventListener("input", () => { if (!composing) applySearch(); });
-		if (!this.plugin.licenseManager.isPro()) {
-			// Freemium friction: the search box is VISIBLE for free users but
-			// locked — clicking it opens the activation modal instead.
-			searchInput.setAttribute("readonly", "");
-			searchInput.addClass("semlink-history-search-locked");
-			searchInput.addEventListener("click", () => {
-				this.closeHistoryDrawer(backdrop, drawer);
-				new LicenseModal(this.app, this.plugin, () => void this.showHistoryDrawer()).open();
-			});
-		}
+		searchInput.addEventListener("click", () => {
+			if (!searchInput.readOnly) return;
+			this.closeHistoryDrawer(backdrop, drawer);
+			new LicenseModal(this.app, this.plugin, () => void this.showHistoryDrawer()).open();
+		});
 
-		const list = drawer.createDiv({ cls: "semlink-history-list" });
 		// Outside the scrolling list: settings stays reachable even during DB startup.
 		// 网易UU远程式（2026-12-03 用户拍板）：齿轮在左 +「设置」文字，
 		// 与上方菜单行同构，替掉「Semlink ⚙」两端式布局。
 		const menuFooter = drawer.createDiv({ cls: "semlink-history-footer" });
 		const settingsEntry = menuFooter.createEl("button", {
 			cls: "semlink-history-settings",
-			attr: { "aria-label": t("openSettings"), title: t("openSettings") },
+			attr: { "aria-label": t("openSettings") },
 		});
 		setIcon(settingsEntry.createSpan({ cls: "semlink-history-settings-icon" }), "settings");
 		settingsEntry.createSpan({ cls: "semlink-history-settings-label", text: t("openSettings") });
@@ -4604,27 +4650,35 @@ export class SemanticSearchView extends ItemView {
 
 		const render = (): void => {
 			const cachedSessions = historyReady ? [] : this.history.listPreview();
-			// Cached rows accept clicks; replay them against full history once ready.
 			list.setAttribute("aria-busy", String(!historyReady));
+			freeLimit = this.plugin.licenseManager.freeHistoryLimit();
+			pro = freeLimit === null;
+			titleEl.setText(t("historyTitle"));
+			archiveToggle.toggleClass("is-active", view === "archive");
+			archiveToggle.setAttr("aria-pressed", String(view === "archive"));
+			searchInput.readOnly = !pro;
+			searchInput.toggleClass("semlink-history-search-locked", !pro);
+			const expanded = !sectionCollapsed || view === "archive" || !!query;
+			sectionToggle.setAttr("aria-expanded", String(expanded));
+			setIcon(sectionChevron, expanded ? "chevron-down" : "chevron-right");
+			list.empty();
+			if (!expanded) return;
 			if (!historyReady && !cachedSessions.length) {
 				list.setText(getLang().startsWith("zh") ? "正在加载对话…" : "Loading conversations…");
 				return;
 			}
-			freeLimit = this.plugin.licenseManager.freeHistoryLimit();
-			pro = freeLimit === null;
-			// Re-list on EVERY render — the persistent (main-tab) menu is
-			// refreshed from live saves (new chats must appear), and the
-			// archive action mutates sessions in place.
 			const allSessions = historyReady ? this.history.list() : cachedSessions;
-			const all = allSessions.filter((x) => !x.archived); // active, newest first
-			const manuallyArchived = allSessions.filter((x) => x.archived);
-			list.empty();
-			// NOTE: tools (the search input) is never emptied — it is created
-			// once and only shown/hidden, or CJK IME composition breaks.
-			// Header chrome 恒定（2026-11-19 拍板：归档只作用于「对话」组，
-			// 上面的部分不再隐藏/替换——标题恒 Semlink、搜索行恒显示）。
-			titleEl.setText(t("historyTitle"));
-			tools.show();
+			if (view === "archive") {
+				const archived = allSessions.filter(session => session.archived);
+				if (!archived.length) {
+					list.createDiv({ cls: "semlink-history-empty", text: t("historyArchiveEmptyPro") });
+				} else {
+					const items = list.createDiv({ cls: "semlink-history-group-items semlink-history-archive-items" });
+					for (const session of archived) renderArchivedItem(items, session, true);
+				}
+				return;
+			}
+			const all = allSessions.filter(session => !session.archived);
 
 			// ── Main view ──
 			let pool = all;
@@ -4634,10 +4688,6 @@ export class SemanticSearchView extends ItemView {
 					s.messages.some((m) => (m.content || "").toLowerCase().includes(query))
 				);
 			}
-			if (pool.length === 0) {
-				list.createDiv({ cls: "semlink-history-empty", text: query ? t("historyNoMatch") : t("historyEmpty") });
-				return;
-			}
 			let visibleCount = freeLimit !== null
 				? Math.min(freeLimit, pool.length)
 				: pool.filter((s) => s.updatedAt >= now - MONTH_MS).length;
@@ -4646,218 +4696,134 @@ export class SemanticSearchView extends ItemView {
 			}
 			if (freeLimit === null) visibleCount = Math.min(pool.length, visibleCount + showMorePages * PAGE);
 
-			const rest = pool;
-
-			// ── Unified single list（2026-11-18 真合并拍板）：Projects 组在
-			// 顶部（可折叠、计数 + ⊕ 新建），置顶组与时间流随后。绑定项目
-			// 的会话只出现在自己的项目里（不重复进时间流）；搜索时整组
-			// 隐藏、全部命中平铺。
-			// ── 项目组 = 抽屉归档容器（真合并）：会话拖到项目行 = 绑定该
-			// 项目（会话归属+检索范围合一，updateSession projectId）；行
-			// 点击=折叠/展开（范围切换归输入卡 chip）。⊕ 新建按 License
-			// 分层（免费按现存数量限 1 个——删除后可再建）；行尾铅笔编辑、
-			// 垃圾桶删除（删后引用会话解绑回时间流）。
+			const projects = this.plugin.settings.projects ?? [];
+			const projectIds = new Set(projects.map(project => project.id));
+			const isUnfiled = (session: ChatSession): boolean => !session.projectId || !projectIds.has(session.projectId);
+			// Project conversations stay nested. Search results use one flat list.
 			if (!query) {
-				const projects = this.plugin.settings.projects ?? [];
-				const phead = list.createDiv({
-					cls: "semlink-history-group semlink-history-folders-head" + (projectsCollapsed ? " is-collapsed" : ""),
-				});
-				phead.createSpan({ cls: "semlink-history-folder-name", text: t("projectGroup") });
-				const pchev = phead.createSpan({ cls: "semlink-history-folder-chev" });
-				setIcon(pchev, projectsCollapsed ? "chevron-right" : "chevron-down");
-				const padd = phead.createSpan({
-					cls: "semlink-history-folder-add",
-					attr: { "aria-label": t("projectNew") },
-				});
-				setIcon(padd, "plus");
-				padd.addEventListener("click", (e) => {
-					e.stopPropagation();
-					createHistoryProject();
-				});
-				phead.addEventListener("click", () => {
-					projectsCollapsed = !projectsCollapsed;
-					render();
-				});
-				if (!projectsCollapsed) {
-					for (const p of projects) {
-						const filed = rest.filter((s) => s.projectId === p.id);
-						const pCollapsed = collapsed.has(p.id);
-						const row = list.createDiv({
-							cls: "semlink-history-folder semlink-history-project-row"
-								+ (pCollapsed ? " is-collapsed" : "")
-								+ (this.activeProject?.id === p.id ? " is-active" : ""),
-						});
-						// 项目行文件夹图标（2026-11-25 用户拍板回归：区分项目与
-						// 项目下的对话行——对话行无图标）+ 开合两态：折叠 =
-						// folder-closed（合上），展开 = folder-open（打开）。
-						// 注意不能用 "folder"——这版 Obsidian 的 lucide 库把 folder
-						// 注册成与 folder-open 同图（实测 CSSOM class 即证）。
-						const icon = row.createSpan({ cls: "semlink-history-folder-chev semlink-history-folder-icon" });
-						setIcon(icon, pCollapsed ? "folder-closed" : "folder-open");
-						row.createSpan({ cls: "semlink-history-folder-name", text: p.name });
-						const pacts = row.createSpan({ cls: "semlink-history-folder-acts" });
-						// 行操作组（2026-11-28 用户拍板「项目行右侧 = 新建对话 +
-						// 更多」，编辑/删除收进更多菜单）：新建对话 = chip 切到
-						// 该项目 + 开新会话（首条消息即落此项目）。
-						const newChatBtn = pacts.createSpan({
-							cls: "semlink-history-folder-act",
-							attr: { "aria-label": t("searchNewChat") },
-						});
-						setIcon(newChatBtn, "message-square-plus");
-						newChatBtn.addEventListener("click", (e) => {
-							e.stopPropagation();
-							if (!this.canAddProjectConversation(p.id)) return;
-							this.switchProject(p);
-							this.closeHistoryDrawer(backdrop, drawer);
-							// 会话中 switchProject 已自管新开（生成中走确认框）——
-							// 此处只在主页态补一次新会话，避免双重重置。
-							if (this.currentMessages.length > 0 || this.isGenerating) return;
-							this.newChatFromUi();
-						});
-						const more = pacts.createSpan({
-							cls: "semlink-history-folder-act",
-							attr: { "aria-label": t("historyMore"), "aria-haspopup": "menu", "aria-expanded": "false" },
-						});
-						setIcon(more, "ellipsis");
-						more.addEventListener("click", (e) => {
-							e.stopPropagation();
-							const menu = new Menu();
-							// 官网同款 DOM 菜单形态（与翻译菜单同口径，见 2440 注释；
-							// macOS 原生 popup 查不到、E2E 不可测）
-							menu.setUseNativeMenu(false);
-							menu.addItem((item) => {
-								item.setTitle(t("projectEditTitle")).setIcon("pencil").onClick(() => {
-									this.openProjectModal(p);
-								});
+				for (const p of projects) {
+					const filed = pool.filter((s) => s.projectId === p.id);
+					const pCollapsed = collapsed.has(p.id);
+					const row = list.createDiv({
+						cls: "semlink-history-folder semlink-history-project-row"
+							+ (pCollapsed ? " is-collapsed" : "")
+							+ (this.activeProject?.id === p.id ? " is-active" : ""),
+					});
+					// 项目行文件夹图标（2026-11-25 用户拍板回归：区分项目与
+					// 项目下的对话行——对话行无图标）+ 开合两态：折叠 =
+					// folder-closed（合上），展开 = folder-open（打开）。
+					// 注意不能用 "folder"——这版 Obsidian 的 lucide 库把 folder
+					// 注册成与 folder-open 同图（实测 CSSOM class 即证）。
+					const icon = row.createSpan({ cls: "semlink-history-folder-chev semlink-history-folder-icon" });
+					setIcon(icon, pCollapsed ? "folder-closed" : "folder-open");
+					row.createSpan({ cls: "semlink-history-folder-name", text: p.name });
+					const pacts = row.createSpan({ cls: "semlink-history-folder-acts" });
+					const more = pacts.createSpan({
+						cls: "semlink-history-folder-act",
+						attr: { "aria-label": t("historyMore"), "aria-haspopup": "menu", "aria-expanded": "false" },
+					});
+					setIcon(more, "ellipsis");
+					more.addEventListener("click", (e) => {
+						e.stopPropagation();
+						const menu = new Menu();
+						// 官网同款 DOM 菜单形态（与翻译菜单同口径，见 2440 注释；
+						// macOS 原生 popup 查不到、E2E 不可测）
+						menu.setUseNativeMenu(false);
+						menu.addItem((item) => {
+							item.setTitle(t("projectEditTitle")).setIcon("pencil").onClick(() => {
+								this.openProjectModal(p);
 							});
-							menu.addItem((item) => {
-								item.setTitle(t("projectDeleteTitle")).setIcon("trash-2").onClick(() => {
-									new ConfirmModal(this.app, t("projectDeleteTitle"), t("projectDeleteBody"), () => {
-										const plist = this.plugin.settings.projects;
-										const at = plist.findIndex((x) => x.id === p.id);
-										if (at >= 0) plist.splice(at, 1);
-										void this.plugin.saveSettings();
-										// 引用它的会话全部解绑 → 回时间流；当前范围命中
-										// 则 chip 回全库（不强制打断当前会话）。
-										for (const s of this.history.list()) {
-											if (s.projectId === p.id) {
-												this.history.updateSession(s.id, { projectId: "" });
-											}
+						});
+						menu.addItem((item) => {
+							item.setTitle(t("projectDeleteTitle")).setIcon("trash-2").onClick(() => {
+								new ConfirmModal(this.app, t("projectDeleteTitle"), t("projectDeleteBody"), () => {
+									const plist = this.plugin.settings.projects;
+									const at = plist.findIndex((x) => x.id === p.id);
+									if (at >= 0) plist.splice(at, 1);
+									void this.plugin.saveSettings();
+									// 引用它的会话全部解绑 → 回时间流；当前范围命中
+									// 则 chip 回全库（不强制打断当前会话）。
+									for (const s of this.history.list()) {
+										if (s.projectId === p.id) {
+											this.history.updateSession(s.id, { projectId: "" });
 										}
-										void this.history.save();
-										if (this.activeProject?.id === p.id) {
-											this.activeProject = null;
-											this.renderProjectChip();
-										}
-										render();
-									}).open();
-								});
+									}
+									void this.history.save();
+									if (this.activeProject?.id === p.id) {
+										this.activeProject = null;
+										this.renderProjectChip();
+									}
+									render();
+								}).open();
 							});
-							row.addClass("is-menu-open");
-							more.setAttribute("aria-expanded", "true");
-							menu.onHide(() => {
-								row.removeClass("is-menu-open");
-								more.setAttribute("aria-expanded", "false");
-							});
-							menu.showAtPosition({ x: more.getBoundingClientRect().left, y: row.getBoundingClientRect().bottom }, more.ownerDocument);
 						});
-						// 行点击=折叠/展开（归档容器语义；范围切换在输入卡 chip）
-						row.addEventListener("click", () => {
-							if (collapsed.has(p.id)) collapsed.delete(p.id);
-							else collapsed.add(p.id);
-							render();
+						row.addClass("is-menu-open");
+						more.setAttribute("aria-expanded", "true");
+						menu.onHide(() => {
+							row.removeClass("is-menu-open");
+							more.setAttribute("aria-expanded", "false");
 						});
-						row.addEventListener("dragover", (e) => {
-							const dt = e.dataTransfer;
-							if (dt?.types.includes("text/semlink-session")) {
-								e.preventDefault();
-								e.stopPropagation();
-								// Must match the dragstart effectAllowed("move"),
-								// or Chromium silently cancels the drop.
-								dt.dropEffect = "move";
-								row.addClass("is-drop");
-							}
-						});
-						row.addEventListener("dragleave", () => row.removeClass("is-drop"));
-						row.addEventListener("drop", (e) => {
+						menu.showAtPosition({ x: more.getBoundingClientRect().left, y: row.getBoundingClientRect().bottom }, more.ownerDocument);
+					});
+					const newChatBtn = pacts.createSpan({
+						cls: "semlink-history-folder-act",
+						attr: { "aria-label": t("searchNewChat") },
+					});
+					setIcon(newChatBtn, "message-square-plus");
+					newChatBtn.addEventListener("click", (e) => {
+						e.stopPropagation();
+						if (!this.canAddProjectConversation(p.id)) return;
+						this.switchProject(p);
+						this.closeHistoryDrawer(backdrop, drawer);
+						// 会话中 switchProject 已自管新开（生成中走确认框）——
+						// 此处只在主页态补一次新会话，避免双重重置。
+						if (this.currentMessages.length > 0 || this.isGenerating) return;
+						this.newChatFromUi();
+					});
+					// 行点击=折叠/展开（归档容器语义；范围切换在输入卡 chip）
+					row.addEventListener("click", () => {
+						if (collapsed.has(p.id)) collapsed.delete(p.id);
+						else collapsed.add(p.id);
+						render();
+					});
+					row.addEventListener("dragover", (e) => {
+						const dt = e.dataTransfer;
+						if (dt?.types.includes("text/semlink-session")) {
 							e.preventDefault();
 							e.stopPropagation();
-							row.removeClass("is-drop");
-							const id = e.dataTransfer?.getData("text/semlink-session");
-							if (!id || !this.canAddProjectConversation(p.id, id)) return;
-							this.history.updateSession(id, { projectId: p.id });
-							void this.history.save();
-							render();
-						});
-						if (!pCollapsed) {
-					const body = list.createDiv({ cls: "semlink-history-folder-body" });
+							// Must match the dragstart effectAllowed("move"),
+							// or Chromium silently cancels the drop.
+							dt.dropEffect = "move";
+							row.addClass("is-drop");
+						}
+					});
+					row.addEventListener("dragleave", () => row.removeClass("is-drop"));
+					row.addEventListener("drop", (e) => {
+						e.preventDefault();
+						e.stopPropagation();
+						row.removeClass("is-drop");
+						const id = e.dataTransfer?.getData("text/semlink-session");
+						if (!id || !this.canAddProjectConversation(p.id, id)) return;
+						this.history.updateSession(id, { projectId: p.id });
+						void this.history.save();
+						render();
+					});
+					if (!pCollapsed) {
+						const body = list.createDiv({ cls: "semlink-history-folder-body" });
 						// 组内行不重复项目名（showProj=false）：组头即项目。
 						for (const session of filed) renderItem(body, session, true, false);
-						}
 					}
 				}
 			}
 
-			// Pinned group first (Pro), then the flat time buckets. Sessions
-			// bound to a project live inside their project only (merged
-			// archive, 2026-11-18) — the flow collects unbound ones; searching
-			// flattens everything.
-			const flow = query ? rest : rest.filter((s) => !s.projectId);
-			// 「对话」分组（2026-11-18 拍板「项目一个分类，对话一个分类」，
-			// 参考豆包「项目/任务∨」两级）：置顶与时间流收进可折叠组，
-			// 折叠时整段跳过（本组是列表末段）；搜索时平铺不分组。
-			if (!query) {
-				const chead = list.createDiv({
-					cls: "semlink-history-group semlink-history-folders-head semlink-history-chats-head"
-						+ (view === "archive" ? " is-archived" : conversationsCollapsed ? " is-collapsed" : ""),
-				});
-				chead.createSpan({ cls: "semlink-history-folder-name", text: t("historyGroupChats") });
-				const cchev = chead.createSpan({ cls: "semlink-history-folder-chev" });
-				setIcon(cchev, view === "archive" || !conversationsCollapsed ? "chevron-down" : "chevron-right");
-				// 归档切换图标（2026-11-19 拍板：挪到组头行最右端——与 Projects
-				// 组的 ⊕ 位置对应，margin-left:auto 推右；只展示图标，点击只
-				// 替换对话组内容——上面的 Projects 组保持可见。归档态 accent 高亮。
-				const archToggle = chead.createSpan({
-					cls: "semlink-history-folder-arch clickable-icon" + (view === "archive" ? " is-active" : ""),
-					attr: { "aria-label": t("historyArchiveEntry") },
-				});
-				setIcon(archToggle, "archive");
-				archToggle.addEventListener("click", (e) => {
-					e.stopPropagation();
-					view = view === "archive" ? "main" : "archive";
-					render();
-				});
-				chead.addEventListener("click", () => {
-					// 归档态下组头点击 = 退出归档（回到时间流）；否则折叠切换
-					if (view === "archive") {
-						view = "main";
-						render();
-						return;
-					}
-					conversationsCollapsed = !conversationsCollapsed;
-					render();
-				});
-			}
-			// 归档态：对话组内容 = 手动归档列表（恢复/删除），组体恒显示
-			// （归档态忽略折叠）；上面的部分已渲染，不隐藏。
-			if (!query && view === "archive") {
-				if (manuallyArchived.length === 0) {
-					list.createDiv({ cls: "semlink-history-empty", text: t("historyArchiveEmptyPro") });
-				} else {
-					const head = list.createDiv({ cls: "semlink-history-archive-head" });
-					head.createSpan({
-						cls: "semlink-history-archive-title",
-						text: t("historyArchivedManualHead").replace("{n}", String(manuallyArchived.length)),
-					});
-					const items = list.createDiv({ cls: "semlink-history-group-items semlink-history-archive-items" });
-					for (const session of manuallyArchived) renderArchivedItem(items, session, true);
-				}
+			if (pool.length === 0) {
+				const text = query ? t("historyNoMatch") : t("historyEmpty");
+				list.createDiv({ cls: "semlink-history-empty", text });
 				return;
 			}
-			// 折叠「对话」组 = 列表末段整段跳过（置顶/时间流/免费锁定都在组内）
-			if (!query && conversationsCollapsed) return;
+			const flow = query ? pool : pool.filter(isUnfiled);
 			if (pro) {
-				const pinned = pool.filter((x) => x.pinned);
+				const pinned = flow.filter(session => session.pinned);
 				if (pinned.length > 0) {
 					list.createDiv({ cls: "semlink-history-group", text: t("historyPinnedGroup") });
 					const pinnedItems = list.createDiv({ cls: "semlink-history-group-items" });
@@ -4865,29 +4831,21 @@ export class SemanticSearchView extends ItemView {
 					for (const session of pinned) renderItem(pinnedItems, session);
 				}
 			}
-			{
-				let lastKey = "";
-				let groupEl: HTMLElement | null = null;
-				const timePool = pro ? flow.filter((x) => !x.pinned) : flow;
-				for (const session of timePool.slice(0, visibleCount)) {
-					const key = historyBucket(session.updatedAt, now);
-					if (key !== lastKey) {
-						list.createDiv({ cls: "semlink-history-group", text: t(HISTORY_GROUP_KEYS[key]) });
-						groupEl = list.createDiv({ cls: "semlink-history-group-items" });
-						lastKey = key;
-					}
-					renderItem(groupEl!, session);
-				}
-				if (freeLimit === null && visibleCount < flow.length) {
-					const more = list.createDiv({ cls: "semlink-history-more", text: t("historyShowMore") });
-					more.addEventListener("click", () => { showMorePages++; render(); });
-				}
+			const timePool = pro ? flow.filter((session) => !session.pinned) : flow;
+			const visibleTasks = timePool.slice(0, visibleCount);
+			if (visibleTasks.length > 0) {
+				const items = list.createDiv({ cls: "semlink-history-group-items" });
+				for (const session of visibleTasks) renderItem(items, session);
+			}
+			if (freeLimit === null && visibleCount < timePool.length) {
+				const more = list.createDiv({ cls: "semlink-history-more", text: t("historyShowMore") });
+				more.addEventListener("click", () => { showMorePages++; render(); });
 			}
 			if (freeLimit !== null) {
 				// Free tier: locked earlier chats live HERE (bottom of the
 				// list, where the user wanted to read them) — NOT in
 				// the archive view; manual archiving is a different thing.
-				const locked = all.slice(Math.min(freeLimit, all.length));
+				const locked = all.slice(Math.min(freeLimit, all.length)).filter(isUnfiled);
 				const lockedVisible = Math.min(locked.length, LOCKED_PAGE + lockedPages * LOCKED_PAGE);
 				if (locked.length > 0) {
 					const lockedItems = list.createDiv({ cls: "semlink-history-group-items semlink-history-archive-items" });
@@ -5039,7 +4997,7 @@ export class SemanticSearchView extends ItemView {
 							destinations.addItem((destination) => {
 								destination.setTitle(t("projectNew")).setIcon("folder-plus")
 									.onClick(() => createHistoryProject((saved) => {
-										projectsCollapsed = false;
+										sectionCollapsed = false;
 										move(saved.id);
 									}));
 							});
@@ -5197,16 +5155,34 @@ export class SemanticSearchView extends ItemView {
 		if (usagePopoutButton) {
 			const label = t(inPopout ? "dockBackWindow" : "popOutWindow");
 			usagePopoutButton.setAttribute("aria-label", label);
-			usagePopoutButton.setAttribute("title", label);
 		}
 		const popoutWin = inPopout ? this.contentEl.ownerDocument.defaultView ?? null : null;
 		if (this.popoutResizeWin && this.popoutResizeWin !== popoutWin) {
 			this.popoutResizeWin.removeEventListener("resize", this.onPopoutResize);
 			this.popoutResizeWin = null;
+			this.restorePopoutTitle?.();
+			this.restorePopoutTitle = null;
 		}
 		if (popoutWin && this.popoutResizeWin !== popoutWin) {
 			popoutWin.addEventListener("resize", this.onPopoutResize);
 			this.popoutResizeWin = popoutWin;
+			const doc = popoutWin.document;
+			const title = "Semlink";
+			let originalTitle = "";
+			const updateTitle = () => {
+				if (doc.title.startsWith("Semlink - ")) {
+					originalTitle = doc.title;
+					doc.title = title;
+				}
+			};
+			const observer = new MutationObserver(updateTitle);
+			const titleEl = doc.head.querySelector("title");
+			if (titleEl) observer.observe(titleEl, { childList: true, characterData: true, subtree: true });
+			updateTitle();
+			this.restorePopoutTitle = () => {
+				observer.disconnect();
+				if (originalTitle && doc.title === title) doc.title = originalTitle;
+			};
 		}
 		// 独立弹窗与主区域标签页同享宽幅样式（底色/限宽/常显菜单）
 		this.contentEl.toggleClass("semlink-main-tab", isMain);
@@ -5658,27 +5634,11 @@ export class SemanticSearchView extends ItemView {
 	 *  brand row above stays untouched). Re-checked on scroll and after any
 	 *  state change (new session / session load). */
 	private updateCompactHeader(): void {
-		// ZCode 式主页网格开关（2026-11-22）：主页标记类在 → contentEl 切
-		// 网格布局（问候语/输入框/清单垂直居中）；离开主页（载入会话、
-		// 首条提问、新对话）自动还原常规纵向流。本方法在每个状态切换点
-		// 都会被调用（loadSession / recordUserMessage / doNewChat /
-		// renderWelcome），是唯一需要的同步点。
+		// Sync the welcome layout when the view switches between home and chat.
 		this.contentEl.toggleClass(
 			"semlink-welcome-center",
 			!!this.messagesEl.querySelector(".semlink-search-welcome-home"),
 		);
-		// 输入卡借居/归位（2026-11-26 display:contents 清除改造，与上方谓词
-		// 同源）：主页态 footer 借居 welcome-home 参与 grid（area input）；
-		// 离开主页（会话/设置/引导/用量各切换点都会经过本方法）回到
-		// contentEl 原槽位（action-dock 之后）。幂等：仅在父级不符时搬移。
-		const homeGrid = this.messagesEl.querySelector(".semlink-search-welcome-home");
-		if (this.footerEl) {
-			if (homeGrid) {
-				if (this.footerEl.parentElement !== homeGrid) homeGrid.appendChild(this.footerEl);
-			} else if (this.footerEl.parentElement !== this.contentEl) {
-				this.contentEl.insertBefore(this.footerEl, this.actionDockEl?.nextSibling ?? null);
-			}
-		}
 		// 头部标题（2026-11-23 用户拍板「对话内容页的标题固定显示为当前
 		// 对话的第一个提问」）：会话中品牌位固定显示对话标题，主页恢复
 		// 品牌名；长标题由 brand 自带 ellipsis 截断。
@@ -6001,10 +5961,7 @@ export class SemanticSearchView extends ItemView {
 				row.createSpan({ cls: "semlink-search-model-popup-ctx", text: formatContextWindow(opt.model.contextWindow) });
 			}
 			row.addEventListener("click", () => {
-				if (this.chatClient.setActiveModel(opt.providerId, opt.model.id)) {
-					this.updateModelLabel();
-					this.hideModelPopup();
-				}
+				if (this.chatClient.setActiveModel(opt.providerId, opt.model.id)) this.hideModelPopup();
 			});
 		});
 
@@ -6099,7 +6056,7 @@ export class SemanticSearchView extends ItemView {
 	}
 
 	/** Refresh the model label and the context ring after switching. */
-	private updateModelLabel(): void {
+	updateModelLabel(): void {
 		// The active provider's brand logo on the left (generic LLM mark when
 		// the provider has no known logo); the model id on its right —
 		// provider names are skipped to keep the row compact.

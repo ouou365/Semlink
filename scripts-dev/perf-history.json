@@ -376,5 +376,47 @@
     ]
    }
   }
+ },
+ {
+  "at": "2026-12-07T01:32:40.424Z",
+  "machine": "ouzhongyuandeMac-mini.local",
+  "corpus": {
+   "notes": 1143,
+   "chunks": 68087
+  },
+  "perf": {
+   "grep": {
+    "min": 37,
+    "all": [
+     394,
+     37,
+     37
+    ]
+   },
+   "keyword": {
+    "min": 563,
+    "all": [
+     2789,
+     563,
+     577
+    ]
+   },
+   "search": {
+    "min": 970,
+    "all": [
+     3958,
+     1005,
+     970
+    ]
+   },
+   "semantic": {
+    "min": 681,
+    "all": [
+     772,
+     761,
+     681
+    ]
+   }
+  }
  }
 ]

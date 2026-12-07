@@ -29,7 +29,7 @@ import { NoteVersionModal } from "./src/note-version-modal";
 import { renderSharePage } from "./src/share-page";
 import logoSvg from "./src/semlink-logo.svg";
 import { VaultWatcher } from "./src/watcher";
-import { SmartVaultSettingTab } from "./src/settings";
+import { SmartVaultSettingTab, type SettingsDetail } from "./src/settings";
 import { ProgressModal } from "./src/progress-modal";
 import { SemanticSearchView, SEARCH_VIEW_TYPE } from "./src/search-view";
 import { runOpfsSpike } from "./src/opfs-spike";
@@ -220,13 +220,15 @@ export default class SmartVaultPlugin extends Plugin {
 		// Persist the active chat model whenever it changes (search-view picker
 		// or the General settings dropdown).
 		this.chatClient.setModelChangeHandler(() => {
+			for (const leaf of this.app.workspace.getLeavesOfType(SEARCH_VIEW_TYPE)) {
+				(leaf.view as SemanticSearchView).updateModelLabel();
+			}
 			void this.saveSettings();
 		});
-		// Pro usage dashboard: every completed chat request reports its summed
-		// token usage. Recording runs for everyone (local data); viewing is
-		// Pro-gated in the modal.
+		// Chat and embedding usage is recorded locally for every user.
 		this.usageStore = new UsageStore(dataDir);
 		this.chatClient.onUsage = (u) => this.usageStore.record(u);
+		this.client.onUsage = (u) => this.usageStore.record({ ...u, kind: "embedding" });
 		void this.usageStore.load();
 		// Indexing pauses while the user is actively working (clicks, typing,
 		// scrolling) so heavy scans never make the frontend feel laggy.
@@ -457,9 +459,12 @@ export default class SmartVaultPlugin extends Plugin {
 			`<g transform="scale(4.1667)" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${logoInner}</g>`,
 		);
 
-		this.addRibbonIcon("semlink-logo", "Semlink", () => {
+		const ribbon = this.addRibbonIcon("semlink-logo", "Semlink", () => {
 			void this.activateSearchView();
 		});
+		ribbon.addClass("semlink-ribbon-action");
+		ribbon.setAttr("aria-label", "Semlink");
+		ribbon.removeAttribute("title");
 
 		const noteVersions = new NoteVersionStore(this.app, vaultBasePath);
 		this.register(() => noteVersions.dispose());
@@ -744,7 +749,7 @@ export default class SmartVaultPlugin extends Plugin {
 		return lines.join("\n");
 	}
 
-	async startMcpServer() {
+	async startMcpServer(allowPortFallback = true) {
 		if (this.mcpServer) return;
 
 		this.mcpServer = new McpServer(
@@ -761,7 +766,7 @@ export default class SmartVaultPlugin extends Plugin {
 
 		try {
 			// 启动成功不打扰——MCP 是常驻后台服务，静默即可；失败仍需提示。
-			await this.mcpServer.start();
+			await this.mcpServer.start(allowPortFallback);
 			this.mcpLastError = null;
 		} catch (e) {
 			const msg = e instanceof Error ? e.message : String(e);
@@ -788,7 +793,7 @@ export default class SmartVaultPlugin extends Plugin {
 
 	// ──── Debug MCP（semlink-debug）：ask 单工具，端到端测试问答 ────
 
-	async startDebugMcpServer() {
+	async startDebugMcpServer(allowPortFallback = true) {
 		if (this.debugMcpServer) return;
 		const server = new DebugMcpServer(
 			this.settings.debugMcpPort ?? 3002,
@@ -820,7 +825,7 @@ export default class SmartVaultPlugin extends Plugin {
 			(expr) => this.runDebugEval(expr),
 		);
 		try {
-			await server.start();
+			await server.start(allowPortFallback);
 			this.debugMcpServer = server;
 			debugLog(`[Semlink] debug MCP listening on http://127.0.0.1:${server.port}/mcp`);
 		} catch (e) {
@@ -1345,13 +1350,20 @@ export default class SmartVaultPlugin extends Plugin {
 	 *  ——mtime 归零是让增量扫描重新入队的唯一开关。 */
 	async applyEmbeddingModelKey(key: string): Promise<void> {
 		const changed = this.settings.embeddingModelKey !== key;
-		this.settings.embeddingModelKey = key;
 		if (changed) {
-			void this.store.clearVectors();
+			if (this.scheduler.isRunning) {
+				this.scheduler.pause();
+				for (let i = 0; i < 300 && this.scheduler.isRunning; i++) {
+					await new Promise<void>(resolve => window.setTimeout(resolve, 100));
+				}
+				if (this.scheduler.isRunning) throw new Error("Indexing did not stop before switching embedding models.");
+			}
+			await this.store.clearVectors();
 		} else {
 			const s = await this.store.getStats();
-			if (s.totalChunks > 0 && s.embeddedChunks === 0) void this.store.clearVectors();
+			if (s.totalChunks > 0 && s.embeddedChunks === 0) await this.store.clearVectors();
 		}
+		this.settings.embeddingModelKey = key;
 		await this.saveSettings();
 	}
 
@@ -4799,6 +4811,11 @@ export default class SmartVaultPlugin extends Plugin {
 	async openSetupGuide(kind: "chat" | "embed" = "chat"): Promise<void> {
 		const leaf = await this.activateSearchView();
 		(leaf?.view as SemanticSearchView | undefined)?.openSetupGuide(kind);
+	}
+
+	async openSettingsDetail(feature: SettingsDetail): Promise<void> {
+		const leaf = await this.activateSearchView();
+		(leaf?.view as SemanticSearchView | undefined)?.openSettingsDetail(feature);
 	}
 
 

@@ -160,35 +160,106 @@
 }/* Form / JSON 分段控件 */
 .semlink-mcp-edit-seg {
     display: inline-flex;
-    border: 1px solid var(--background-modifier-border);
-    border-radius: 8px;
-    overflow: hidden;
-}.semlink-mcp-edit-seg button {
+    gap: 2px;
+    padding: 3px;
+    border-radius: 9px;
+    background: var(--background-secondary);
+}
+.semlink-mcp-client-modal .semlink-mcp-edit-seg button {
+    min-width: 60px;
+    height: 26px;
     border: none;
+    border-radius: 6px;
+    box-shadow: none;
     background: transparent;
-    padding: 5px 14px;
+    padding: 0 10px;
     font-size: 12.5px;
+    font-weight: 500;
     color: var(--text-muted);
     cursor: pointer;
-}.semlink-mcp-edit-seg button {
-    transition: transform 0.1s ease-out, background 0.1s ease-out, color 0.1s ease-out;
+    transition: background 0.12s ease, color 0.12s ease;
 }
-.semlink-mcp-edit-seg button:active {
-    transform: scale(0.97);
+@media (hover: hover) and (pointer: fine) {
+    .semlink-mcp-client-modal .semlink-mcp-edit-seg button:hover {
+        color: var(--text-normal);
+    }
 }
-.semlink-mcp-edit-seg button.is-active {
-    background: var(--interactive-accent);
-    color: var(--text-on-accent);
-}.semlink-mcp-edit-form {
+.semlink-mcp-client-modal .semlink-mcp-edit-seg button.is-active {
+    background: var(--background-primary);
+    color: var(--text-normal);
+    box-shadow: 0 1px 3px color-mix(in srgb, var(--text-normal) 18%, transparent);
+}
+.semlink-mcp-edit-panels {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+}
+.semlink-mcp-edit-form {
+    display: contents;
+}
+.semlink-mcp-connection-fields,
+.semlink-mcp-edit-json {
+    grid-area: 1 / 1;
+    min-width: 0;
+}
+.semlink-mcp-edit-panels > [inert] {
+    visibility: hidden;
+}
+.semlink-mcp-connection-fields,
+.semlink-mcp-advanced-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    gap: 10px 12px;
+    text-align: left;
+}
+.semlink-mcp-edit-form .semlink-mcp-field-full {
+    grid-column: 1 / -1;
+}
+.semlink-mcp-advanced {
+    grid-area: 2 / 1;
+    padding-top: 10px;
+}
+.semlink-mcp-advanced > summary {
+    padding: 6px 4px;
+    list-style: none;
+}
+.semlink-mcp-advanced > summary::-webkit-details-marker {
+    display: none;
+}
+.semlink-mcp-advanced[open] > summary .semlink-collapse-chevron {
+    transform: rotate(90deg);
+}
+.semlink-mcp-advanced-fields {
+    padding: 4px 0 8px;
+}
+.semlink-mcp-advanced:not([open]) > .semlink-mcp-advanced-fields {
+    display: none;
+}
+@media (max-width: 390px) {
+    .semlink-mcp-connection-fields,
+    .semlink-mcp-advanced-fields {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+.semlink-mcp-edit-json {
     display: flex;
     flex-direction: column;
-    gap: 6px;
-    text-align: left;
-}.semlink-mcp-edit-form .semlink-editor-input {
-    margin-bottom: 12px;
-}.semlink-mcp-edit-json textarea {
+    grid-row: 1 / span 2;
+}
+.smart-vault-settings .semlink-mcp-edit-json textarea.semlink-editor-input {
+    flex: 1 1 0;
+    height: 0;
+    min-height: min(240px, 36vh);
     width: 100%;
-    resize: vertical;
+    margin: 0;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 8px;
+    box-shadow: none;
+    outline: none;
+    resize: none;
+}
+.smart-vault-settings .semlink-mcp-edit-json textarea.semlink-editor-input:is(:hover, :focus) {
+    border-color: var(--background-modifier-border-hover);
 }/* ──── MCP 分享弹窗：第三方客户端接入说明 ──── */
 .semlink-mcp-share-section {
     border: 1px solid var(--background-modifier-border);
@@ -229,8 +300,6 @@
 .smart-vault-settings .setting-item-info,
 .smart-vault-settings .setting-item-name,
 .smart-vault-settings .setting-item-control,
-.smart-vault-settings .semlink-license-card,
-.smart-vault-settings .semlink-license-keyinput,
 .smart-vault-settings .semlink-settings-heading-row,
 .smart-vault-settings .semlink-settings-heading-left {
     min-width: 0;
@@ -513,7 +582,7 @@
     margin-inline: 4px;
 }/* ── Model 页：Cherry 式布局（容器 >480）──────────────────────
    顶部横向 tab 栏 | 供应商列表（中栏）| 内联配置表单（右栏），
-   点谁配谁、无钻入。中栏定宽 240（用户拍板：两栏档恒为 240）；
+   点谁配谁、无钻入。供应商列保持紧凑，配置列占剩余宽度。
    ≤480（iPhone/极窄侧栏）放不下两栏：退化为单列 + 钻入
    （is-drilled），‹ 供应商 返回行回列表。窄幅形态是基线（下方），
    两栏是增强。（原生设置弹窗 ~610px 内容栏也直接两栏。） */
@@ -563,8 +632,7 @@
     .smart-vault-settings .semlink-mt-config-keyrow .semlink-mt-config-keypill {
         flex-basis: 0;
     }
-}/* 两栏基线：全宽纵列（≤480 钻入形态）。基线在前，两栏容器块在后——
-   同权重靠源序，容器块的 240px 定宽才能赢过基线的 flex:1。 */
+}/* 两栏基线：全宽纵列（≤480 钻入形态）。 */
 .smart-vault-settings .semlink-mt-providers,
 .smart-vault-settings .semlink-mt-config {
     width: 100%;
@@ -575,7 +643,7 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-}/* 两栏（容器 >480）：中栏定宽 240（用户拍板），右栏弹性吃满剩余宽度；
+}/* 两栏（容器 >480）：供应商列约占三分之一，右栏弹性吃满剩余宽度；
    两栏等高，各自内部滚动（中栏滚列表、右栏滚整份配置表单）——Cherry
    的 master-detail。原生设置弹窗 ~610px 内容栏也在两栏档，仅 ≤480
    退回单列钻入。 */
@@ -583,11 +651,14 @@
     .smart-vault-settings .semlink-mt {
         flex-direction: row;
         align-items: stretch;
-        gap: 16px;
+        gap: 8px;
     }
     .smart-vault-settings .semlink-mt-providers {
-        flex: 0 0 240px;
+        flex: 0 0 calc(clamp(168px, 33%, 184px) + 8px);
         width: auto;
+        --semlink-provider-inset: 10px;
+        --semlink-provider-row-inset: 6px;
+        --semlink-provider-row-gap: 5px;
     }
     .smart-vault-settings .semlink-mt-config {
         flex: 1 1 auto;
@@ -616,7 +687,7 @@
     /* 白卡（用户拍板）：中栏列表整列白底圆角，与右栏表单的灰底分节
        形成主次——列表是"选东西"的白卡，配置是"填东西"的纸面。
        左右 14px 内衬让搜索胶囊与行的留白一致（用户反馈）。 */
-    padding: 8px 14px 10px;
+    padding: 8px var(--semlink-provider-inset, 14px) 10px;
     background: var(--sl-card);
     border-radius: 10px;
 }.smart-vault-settings .semlink-mt-config {
@@ -707,18 +778,15 @@
     border: 1px solid var(--background-modifier-border);
     /* 悬停填充/文字加深由 ghost 基类负责 */
     background: transparent;
-}/* 状态胶囊：ON 绿（已配置且总开关开）/ OFF 灰（总开关关），无 Key 无徽标 */
-.smart-vault-settings .semlink-mt-provider-pill {
-    flex-shrink: 0;
-    font-size: 10.5px;
-    font-weight: 700;
-    letter-spacing: 0.04em;
-    line-height: 1;
-    padding: 4px 9px;
-    border-radius: 999px;
-}.smart-vault-settings .semlink-mt-provider-pill.is-on {
-    color: var(--color-green);
-    background: color-mix(in srgb, var(--color-green) 13%, transparent);
+}
+.smart-vault-settings .semlink-mt-provider-dot {
+    flex: none;
+    width: 6px;
+    height: 6px;
+    margin-inline-end: 4px;
+    border-radius: 50%;
+    background: var(--color-green);
+    --no-tooltip: true;
 }
 /* ── 右栏（内联配置表单）：无卡片分节，节间 hairline ──────────── */
 .smart-vault-settings .semlink-mt-config-section {
@@ -1201,23 +1269,16 @@
     flex: 1 1 auto;
     /* flex 滚动链：允许被列压缩到内容高度以下，滚动发生在列内（行数多时） */
     min-height: 0;
-    /* 滚动条贴卡片右缘（用户拍板"再右移一些靠近卡片的右边"）：负外边距
-       把滚动槽外推 10px 到卡片内衬里（距卡缘 4px），padding-right 4px
-       找平内容——行/搜索/Add 右缘 = 内容盒 258（与搜索框左右各 14px
-       对称，用户拍板），行与滚动槽之间 4px 呼吸位；
-       scrollbar-gutter: stable 常驻槽位，行盒宽度有/无滚动条一致不抖动。 */
-    scrollbar-gutter: stable;
-    margin-right: -10px;
-    padding-right: 4px;
-    /* 滚动条 6px 细化依赖上方"::-webkit-scrollbar 复活声明"——宿主标准
-       属性污染（scrollbar-color 非 auto）会让 webkit 定制整体失效，
-       行宽随之比搜索框窄 9px。 */
+    scrollbar-width: none;
+}
+.smart-vault-settings .semlink-mt-provider-list::-webkit-scrollbar {
+    display: none;
 }/* 行高 44px（用户拍板，普通行与文件夹行统一）：HIG 触达标准行高 */
 .smart-vault-settings .semlink-mt-provider {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 0 10px;
+    gap: var(--semlink-provider-row-gap, 10px);
+    padding: 0 var(--semlink-provider-row-inset, 10px);
     border-radius: 8px;
     cursor: pointer;
     min-width: 0;
@@ -2232,6 +2293,7 @@
    历史抽屉标题错位，底部 32px 在输入卡下留死空隙。本文件加载晚于核心
    样式，同特异性即胜出。 */
 .semlink-search-view {
+    --semlink-page-inset: 15px;
     display: flex;
     flex-direction: column;
     height: 100%;
@@ -2245,7 +2307,8 @@
 .semlink-search-view .semlink-search-header,
 .semlink-search-view .semlink-search-status,
 .semlink-search-view .semlink-search-messages,
-.semlink-search-view .semlink-search-footer {
+.semlink-search-view .semlink-search-footer,
+.semlink-search-view .semlink-search-action-dock {
     width: 100%;
     /* 输入列调窄：模型选择器/输入卡/发送按钮共用同一 560 列居中，
        消除选择器悬在卡片左外侧的错位 */
@@ -2258,7 +2321,11 @@
    浅色主标签页使用 #f8f8f8，侧栏对话区跟随 Obsidian 主题。 */
 .theme-light .semlink-search-view.semlink-main-tab {
     background: #f8f8f8;
-}/* 引导与设置屏使用同一分组底色。 */
+}
+.theme-light .semlink-search-view.semlink-welcome-center {
+    background: #f6f6f6;
+}
+/* 引导与设置屏使用同一分组底色。 */
 .semlink-search-view.semlink-guide-active,
 .semlink-search-view.semlink-settings-active {
     --sl-bg-grouped: #f8f8f8;
@@ -2437,7 +2504,17 @@
 }
 .semlink-search-header--compact .semlink-search-header-right {
     order: 2;
-}/* Shared icon-button style (menu, settings, close). */
+}
+/* Suppress Obsidian's visual tooltips while keeping accessible names. */
+:where(.semlink-search-view, .smart-vault-settings, .smart-vault-chat-models-modal, .modal[class*="semlink-"])
+    :is(button, .clickable-icon, .extra-setting-button, .modal-close-button, [role="button"]),
+:is(button, .clickable-icon)[class*="semlink-"],
+:is(.semlink-scroll-bottom-btn, .semlink-history-folder-act, .semlink-project-popup-edit,
+    .semlink-mt-config-icon-btn, .semlink-mt-config-link, .semlink-icon-swatch,
+    .semlink-row-icon, .semlink-ribbon-action, .semlink-note-share-action, .semlink-search-input) {
+    --no-tooltip: true;
+}
+/* Shared icon-button style (menu, settings, close). */
 .semlink-search-icon-btn {
     display: inline-flex;
     align-items: center;
@@ -2452,7 +2529,7 @@
     cursor: pointer;
     flex-shrink: 0;
 }.semlink-search-icon-btn:hover {
-    color: var(--interactive-accent);
+    color: var(--text-normal);
     background: var(--background-modifier-hover);
 }/* Home ("new session") button: hidden while the welcome screen is up.
    Plain display:none would be beaten by the button's inline-flex. */
@@ -2473,7 +2550,7 @@
     bottom: 0;
     width: 280px;
     /* 常显菜单与浮层抽屉共用浅灰底，深色跟随主题。 */
-    background: #ececee;
+    background: #eff0f2;
     border-right: 1px solid var(--background-modifier-border);
     z-index: 1000;
     display: flex;
@@ -2511,12 +2588,35 @@
 .semlink-history-head-btn.is-active {
     color: var(--text-normal);
 }
-/* 菜单行（2026-11-18 二次拍板，参考豆包侧栏；2026-11-22 对齐 ZCode：
-   行高加大）：新对话与用量统计平铺行——无框图标+文字，hover
-   浅底。 */
+/* The task action sits above the plain navigation rows. */
 .semlink-history-menu-rows {
     padding: 8px 8px 6px;
     flex-shrink: 0;
+}
+.semlink-history-menu-rows .semlink-history-new-task {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: calc(100% - 12px);
+    height: 38px;
+    margin: 2px 6px 6px;
+    padding: 0 12px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--background-primary) 96%, var(--text-normal));
+    box-shadow: none;
+    color: var(--text-normal);
+    font-size: 14px;
+    font-weight: 600;
+    cursor: pointer;
+}
+.semlink-history-menu-rows .semlink-history-new-task:hover {
+    border-color: color-mix(in srgb, var(--background-modifier-border) 88%, var(--text-muted));
+}
+.semlink-history-menu-rows .semlink-history-new-task:focus-visible {
+    outline: 2px solid var(--text-muted);
+    outline-offset: 1px;
 }
 .semlink-history-menu-row {
     display: flex;
@@ -2561,7 +2661,7 @@
     flex: 0 0 auto;
     /* Leave room for Obsidian's overlay status bar and mobile safe area. */
     padding: 8px 8px calc(36px + env(safe-area-inset-bottom, 0px));
-    border-top: 1px solid var(--background-modifier-border);
+    border-top: 1px solid var(--background-modifier-border-hover);
 }
 .semlink-history-footer .semlink-history-settings {
     display: flex;
@@ -2619,7 +2719,15 @@
     text-align: center;
     cursor: pointer;
 }
-.semlink-document-screen .semlink-document-dropzone:hover,
+@media (hover: hover) and (pointer: fine) {
+    .semlink-document-screen .semlink-document-dropzone:hover {
+        border-color: color-mix(in srgb, var(--text-normal) 24%, var(--background-primary));
+        background: color-mix(in srgb, var(--text-normal) 3%, var(--background-primary));
+    }
+    .semlink-document-dropzone:hover .semlink-document-upload-icon {
+        color: var(--text-normal);
+    }
+}
 .semlink-document-screen .semlink-document-dropzone.is-dragover {
     border-color: var(--interactive-accent);
     background: var(--background-primary-alt);
@@ -2638,7 +2746,6 @@
     background: var(--background-modifier-hover);
     color: var(--text-muted);
 }
-.semlink-document-dropzone:hover .semlink-document-upload-icon,
 .semlink-document-dropzone.is-dragover .semlink-document-upload-icon {
     color: var(--text-accent);
 }
@@ -2666,13 +2773,45 @@
     border-radius: 14px;
     background: var(--background-primary);
 }
+.semlink-document-results-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 14px;
+    border-bottom: 1px solid var(--background-modifier-border);
+}
 .semlink-document-screen .semlink-document-results-title {
     margin: 0;
-    padding: 12px 14px 9px;
-    border-bottom: 1px solid var(--background-modifier-border);
+    padding: 3px 0;
     color: var(--text-normal);
     font-size: 13px;
     font-weight: 600;
+}
+.semlink-document-screen .semlink-document-stop {
+    height: 24px;
+    padding: 0 8px;
+    color: var(--text-normal);
+    background: var(--background-modifier-hover);
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 6px;
+    box-shadow: none;
+    font-size: 12px;
+    white-space: nowrap;
+}
+.semlink-document-queue-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.semlink-document-token-usage {
+    color: var(--text-muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.semlink-document-screen .semlink-document-stop:not(:disabled):hover {
+    border-color: var(--background-modifier-border-hover);
 }
 .semlink-document-results {
     max-height: 240px;
@@ -2720,6 +2859,67 @@
     height: 24px;
 }
 .semlink-document-file-label { flex: 1; min-width: 0; }
+.semlink-document-file-name {
+    display: block;
+    overflow: hidden;
+}
+.semlink-document-file-name-track,
+.semlink-document-file-name-text {
+    display: block;
+}
+.semlink-document-file-name-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.semlink-document-file-name-repeat {
+    display: none;
+}
+.semlink-document-file-name.is-scrolling .semlink-document-file-name-track {
+    display: flex;
+    gap: 24px;
+    width: max-content;
+}
+.semlink-document-file-name.is-scrolling .semlink-document-file-name-repeat {
+    display: block;
+    white-space: nowrap;
+}
+.semlink-document-converting {
+    display: block;
+    margin-top: 2px;
+    color: var(--text-muted);
+    font-size: 12px;
+}
+.semlink-document-progress {
+    display: block;
+    appearance: none;
+    width: 100%;
+    height: 4px;
+    margin-top: 5px;
+    border: 0;
+}
+.semlink-document-progress::-webkit-progress-bar {
+    border-radius: 4px;
+    background: var(--background-modifier-border);
+}
+.semlink-document-progress::-webkit-progress-value {
+    border-radius: 4px;
+    background: var(--interactive-accent);
+}
+.semlink-document-progress:indeterminate::-webkit-progress-bar {
+    background-image: linear-gradient(90deg, transparent, var(--interactive-accent), transparent);
+    background-size: 200% 100%;
+    animation: semlink-conversion-progress 1.3s linear infinite;
+}
+@keyframes semlink-conversion-progress {
+    to { background-position: -200% 0; }
+}
+.semlink-document-queue.is-paused .semlink-document-progress:indeterminate::-webkit-progress-bar {
+    animation-play-state: paused;
+}
+@media (prefers-reduced-motion: reduce) {
+    .semlink-document-progress:indeterminate::-webkit-progress-bar { animation: none; }
+}
 .semlink-document-actions {
     display: flex;
     flex: none;
@@ -2750,7 +2950,7 @@
     text-align: center;
     color: var(--text-muted);
     font-size: 13px;
-}/* Time-group header (今天 / 昨天 / 3天前 …) inside the history list. */
+}/* Section headers inside the history list. */
 .semlink-history-group {
     font-size: 11px;
     font-weight: 600;
@@ -2770,8 +2970,7 @@
 }.semlink-history-more:hover {
     background: var(--background-modifier-hover);
     color: var(--text-normal);
-}/* One container per time group — the left rule is a single continuous
-   line per group (traceable top-to-bottom, like the tool-call rule). */
+}/* Rows within each history section. */
 .semlink-history-group-items {
     display: flex;
     flex-direction: column;
@@ -2872,58 +3071,17 @@
 }@keyframes semlink-welcome-fade {
     from { opacity: 0; }
     to { opacity: 1; }
-}/* ── ZCode 式主页（2026-11-22 拍板）：问候语 → 输入框 → 任务清单
-   垂直成组居中，输入框落位页面中部吸引提问。display:contents 链把
-   hero/清单提升为 contentEl 的网格项，真实 footer 原地参与网格——
-   DOM 不动、会话态零影响。开关由 updateCompactHeader 随主页标记类
-   （.semlink-search-welcome-home）同步。
-
-   门控历史：曾用 :has() 守卫（2026-11-22 二改）让网格跟随标记类真实
-   存在、防 JS 同步点漏掉残留网格布局；2026-11-26 摘除（社区审查性能
-   警告）——updateCompactHeader 以同一谓词 toggle 本类，类存在 ⟺ 标记
-   存在，且它是全部状态切换点的唯一同步点（设置屏截断、会话气泡顶置
-   两个回归的治本机制保留在同一谓词上）。 */
-/* 主页网格（2026-11-26 架构改版，社区审查 :has 与 display:contents 双
-   警告清零）：网格容器从 contentEl 下沉到 welcome-home——display:contents
-   链（messages + home 双提升）让 hero/sugs 越过两层包装参与 contentEl
-   网格，审查器点名该特性；现改为 footer 在主页态由 updateCompactHeader
-   借居 welcome-home（grid area input），网格行序列原样下沉：hero 上方
-   38px 夹行同引导页 emoji 起线；hero→输入 18px（gapInput，2026-11-25
-   「间隙太大，参照引导页」拍板：引导 hub 就是固定 18px，弹性 fr 在大窗
-   膨胀 91px）；底部余量全归 gap2 弹性行（minmax(0,.78fr)，2026-11-25
-   align-content:start 配套——stretch 会把 auto 行撑高、留白堆副标题下）；
-   展开态 footer 溢出防护由 input 行 auto 随内容长 + gap2 先收缩承担。
-   离开主页（updateCompactHeader 以 welcome-home 存在性 toggle 本类）时
-   footer 归位 contentEl 原槽位，网格随 welcome DOM 一起拆除。 */
+}/* The welcome content scrolls above the shared bottom composer. */
 .semlink-welcome-center > .semlink-search-status { display: none; }
-.semlink-welcome-center > .semlink-search-messages {
-    /* 主页态清内衬：display:contents 时代 messages 不生成盒（padding 不
-       生效），改盒后 12/6px 内衬会把网格内容推离左缘——hero/输入卡/清单
-       与头部、内容区左缘对齐（对话态内衬不受影响）。 */
-    padding: 0;
-}
+.semlink-welcome-center > .semlink-search-messages { padding: 0; }
 .semlink-welcome-center .semlink-search-welcome-home {
-    flex: 1 1 auto;
-    display: grid;
-    /* 中和基类 .semlink-search-welcome 的盒属性（display:contents 时代不
-       生成盒、全部失效；改盒后 38/20px 内衬、6px 行距、center 对齐会
-       叠加进网格几何——间距已全部由模板行显式表达，基类值一并清零） */
-    padding: 0;
-    gap: 0;
+    flex: 1 0 auto;
     align-items: stretch;
-    align-content: start;
-    grid-template-columns: minmax(0px, 1fr);
-    grid-template-rows: 38px auto 18px auto auto minmax(0px, 0.78fr);
-    grid-template-areas:
-        "gap1"
-        "hero"
-        "gapInput"
-        "input"
-        "sugs"
-        "gap2";
+    justify-content: flex-start;
+    gap: 0;
+    padding: 38px 0 0;
 }
 .semlink-welcome-center .semlink-search-welcome-hero {
-    grid-area: hero;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -2932,10 +3090,7 @@
     padding: 0 20px;
     animation: semlink-welcome-fade 0.3s ease;
 }
-.semlink-welcome-center .semlink-search-welcome-home .semlink-search-footer {
-    grid-area: input;
-}
-.semlink-welcome-center .semlink-search-welcome-sugs { grid-area: sugs; }/* The greeting emoji above the text (no background, no animation). */
+/* The greeting emoji above the text (no background, no animation). */
 .semlink-search-welcome-emoji {
     /* 与引导 hub 的 emoji 同盒模型（普通 div + text-align 居中，44px 字号
        × 1.2 行盒）——flex 盒恰好 44px，会吃掉 emoji→问候语之间与引导页
@@ -3024,6 +3179,9 @@
 .semlink-search-welcome-sugs-body {
     display: flex;
     flex-direction: column;
+    padding: 3px;
+    border-radius: 12px;
+    background: var(--background-primary);
 }.semlink-search-welcome-sug {
     display: flex;
     align-items: center;
@@ -3128,7 +3286,7 @@
 }/* ── 视图内嵌设置屏（替代设置弹窗）── chrome 同引导：隐藏输入 footer /
    真实头部 / 状态行，设置屏自带返回条；内容顶对齐、通栏、左对齐。 */
 .semlink-search-view.semlink-settings-active .semlink-search-footer,
-.semlink-search-view.semlink-settings-active > .semlink-search-header,
+.semlink-search-view.semlink-settings-active > .semlink-search-header:not(.semlink-usage-corners),
 .semlink-search-view.semlink-settings-active .semlink-search-status {
     display: none;
 }
@@ -3151,8 +3309,8 @@
     flex: 1 1 auto;
     min-height: 0;
 }
-.semlink-search-messages:has(> .semlink-usage-screen) {
-    row-gap: 8px;
+.semlink-usage-corners + .semlink-search-messages {
+    padding-top: 8px;
 }
 .semlink-search-welcome.semlink-usage-screen {
     max-width: min(1080px, calc(100% - 32px));
@@ -4392,6 +4550,33 @@ body .semlink-msg-user::selection {
     padding: 2px 6px;
     border-radius: 4px;
 }/* Input footer (bottom, fixed) — like claudian's composer */
+.semlink-home-quick-tools { display: none; }
+.semlink-welcome-center .semlink-home-quick-tools {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+}
+.semlink-home-quick-tools .semlink-home-quick-tool {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 3px 10px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 8px;
+    background: var(--background-primary);
+    color: var(--text-muted);
+    box-shadow: none;
+    font-size: 12px;
+    cursor: pointer;
+}
+.semlink-home-quick-tools .semlink-home-quick-tool:hover {
+    background: var(--background-modifier-hover);
+    color: var(--text-normal);
+}
+.semlink-home-quick-tool-icon { display: flex; }
+.semlink-home-quick-tool-icon svg { width: 14px; height: 14px; }
 .semlink-search-footer {
     flex-shrink: 0;
     /* 10px breathing room at the top (above the input wrapper); bottom kept
@@ -4468,11 +4653,10 @@ body .semlink-msg-user::selection {
     display: flex;
     flex-direction: column;
     gap: 4px;
-    /* 常显 hairline 边框（2026-11-23 用户拍板，参照 ZCode 输入卡）：
-       浅灰描边 + 大圆角，白底卡片以边框勾勒轮廓。 */
-    border: 1px solid var(--background-modifier-border);
-    border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--background-modifier-border) 60%, var(--background-primary));
+    border-radius: 8px;
     background: var(--background-primary);
+    box-shadow: 0 2px 6px rgb(0 0 0 / 5%);
     padding: 6px;
     width: 100%;
     /* 回到底部浮动钮的定位锚点：wrapper 无定位时按钮会一路锚到
@@ -4480,11 +4664,7 @@ body .semlink-msg-user::selection {
        视觉上永远消失。 */
     position: relative;
 }
-/* 聚焦态不再变紫（2026-11-23 用户拍板「不要显示紫色边框」）：边框恒
-   为中性 hairline（覆盖旧 focus-within accent 规则的语义）。 */
-.semlink-search-input-wrapper:focus-within {
-    border-color: var(--background-modifier-border);
-}/* Drag highlight on the whole input wrapper (subtle border tint, no dashed
+/* Drag highlight on the whole input wrapper (subtle border tint, no dashed
    outline — the user found the dotted rectangle distracting). */
 .semlink-search-input-wrapper.semlink-attach-bar-drag {
 	border-color: var(--interactive-accent);
@@ -4560,6 +4740,7 @@ body .semlink-msg-user::selection {
 	margin-left: auto;
 	/* Circular button (matches the ring + solid square stop icon). */
 	border-radius: 50%;
+	corner-shape: round;
 	background: var(--interactive-accent);
 	color: var(--text-on-accent);
 	cursor: pointer;
@@ -5301,43 +5482,36 @@ body .semlink-msg-user::selection {
        flex gap provides the spacing. */
     margin-top: 0;
 }
-/* ── 回答操作 dock（2026-11-22 双模式方案） ──
-   长回答未完全展示（内联行滚出视口）时兜底出现在消息区与输入卡之间，
-   镜像正在读的回答的操作；内联回到视口即隐藏。透明无背景，左缘与
-   回答气泡对齐（28px = 消息区内距 12 + contentEl 结构偏移 16）。
-   底部内距归零（2026-11-22 用户拍板）：图标行底缘与 ↓ 回到底部钮的
-   底缘平齐。 */
+/* The dock overlays the bottom edge of the messages so the inline and
+   docked buttons meet at the same height without resizing the scrollport. */
 .semlink-search-action-dock {
-    display: flex;
-    align-items: center;
+    position: relative;
+    z-index: 1;
+    height: 0;
     flex-shrink: 0;
-    /* stretch 撑满父容器交叉轴——否则 shrink-to-fit + 居中会让图标
-       悬在窗口中央，max-width/margin 的居中列镜像失效。左内距 12px
-       （2026-11-23 用户拍板「按钮组靠左对齐」）：与消息区内距同值，
-       图标左缘与回答气泡左缘对齐（旧 28px 是失效的旧校准，缩进 16px）。 */
     align-self: stretch;
-    padding: 4px 12px 0 12px;
 }
-/* 主区域/弹窗实例：dock 镜像消息容器的 1080 居中列 + 12px 内距——
-   图标左缘与回答气泡左缘逐像素对齐（2026-11-22 用户拍板，宽窗下
-   不再贴窗口左缘）。侧栏 leaf 用上方 28px 默认（结构偏移不同）。
-   width:100% 必须显式声明：margin:auto 会吸收自由空间、抑制
-   align-self:stretch 的伸展，导致 shrink-to-fit 居中。 */
+/* Match the centered messages column in main and pop-out views. */
 .semlink-search-view.semlink-main-tab .semlink-search-action-dock {
     width: 100%;
-    max-width: min(1080px, calc(100% - 32px));
+    max-width: var(--semlink-chat-column-width, min(1080px, calc(100% - 32px)));
     margin-left: auto;
     margin-right: auto;
-    padding: 4px 12px 0 12px;
 }
 .semlink-search-action-dock.semlink-hidden { display: none; }
-.semlink-search-action-dock:not(.semlink-hidden) + .semlink-search-footer {
+.semlink-search-messages:has(+ .semlink-search-action-dock:not(.semlink-hidden)) {
+    clip-path: inset(0 0 31px 0);
+}
+.semlink-search-messages:has(.semlink-msg-actions) + .semlink-search-action-dock + .semlink-search-footer {
     padding-top: 5px;
 }
 .semlink-search-view.semlink-settings-active .semlink-search-action-dock,
 .semlink-search-view.semlink-guide-active .semlink-search-action-dock { display: none; }
 .semlink-welcome-center > .semlink-search-action-dock { display: none; }
 .semlink-search-action-dock-actions {
+    position: absolute;
+    bottom: 0;
+    left: 12px;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -5417,19 +5591,6 @@ body .semlink-msg-user::selection {
     color: var(--text-accent);
 }.semlink-upgrade-btn:hover {
     color: var(--text-accent);
-}/* History archive section (free tier): locked but readable titles. */
-.semlink-history-archive-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin: 14px 0 6px;
-    padding: 4px 8px;
-    border-radius: 6px;
-    background: var(--background-secondary);
-}.semlink-history-archive-title {
-    font-size: var(--font-ui-smaller);
-    color: var(--text-muted);
 }.semlink-history-archive-upgrade {
     font-size: var(--font-ui-smaller);
     color: var(--text-accent);
@@ -5590,7 +5751,7 @@ body .semlink-msg-user::selection {
     font-size: var(--font-ui-smaller);
     color: var(--text-muted);
 }/* ── Pro history management: search / chips / pin / folder ── */
-.semlink-history-tools{padding:.4rem .8rem .0rem}
+.semlink-history-tools{padding:4px 8px 6px}
 .semlink-history-search{width:100%;border:1px solid var(--background-modifier-border);border-radius:6px;background:var(--background-primary);color:var(--text-normal);padding:.4rem .6rem;font-size:.85rem;font-family:inherit}
 .semlink-history-search:focus{outline:none;border-color:var(--background-modifier-border-hover)}/* Drawer tabs + archive entry */
 .semlink-history-tabs{display:flex;gap:.2rem;padding:.15rem .8rem;border-bottom:1px solid var(--background-modifier-border)}
@@ -5667,7 +5828,6 @@ body .semlink-msg-user::selection {
 .semlink-history-folder-chev{display:inline-flex;color:var(--text-muted)}
 .semlink-history-folder-name{font-size:.88rem}
 .semlink-history-folder-count{margin-left:.4rem;font-size:.68rem;color:var(--text-muted);background:var(--background-modifier-border);border-radius:999px;padding:.02rem .42rem;line-height:1.25}
-.semlink-history-folder-add{margin-left:auto;display:inline-flex;color:var(--text-muted);cursor:pointer}
 .semlink-history-folder-acts{margin-left:auto;display:inline-flex;gap:.35rem;opacity:0;transition:opacity .12s}
 .semlink-history-folder:hover .semlink-history-folder-acts,
 .semlink-history-folder.is-menu-open .semlink-history-folder-acts{opacity:1}
@@ -5697,7 +5857,11 @@ body .semlink-msg-user::selection {
 
 /* 容器查询作用域：用量屏渲染在窄侧栏（不在 .semlink-settings-root 内），
    弹窗语境同理——各自量自身宽度，窄容器降级布局。 */
-.semlink-search-welcome.semlink-usage-screen{container-type:inline-size;container-name:usage}
+.semlink-usage-dashboard {
+    flex: none;
+    container-type: inline-size;
+    container-name: usage;
+}
 .semlink-usage-modal .modal-content{padding:1.1rem 1.2rem;container-type:inline-size;container-name:usage}
 
 /* 筛选条：chip 下拉与清除链接 */
@@ -5769,6 +5933,16 @@ body .semlink-msg-user::selection {
 }
 .semlink-usage-gate-title{font-weight:700;color:var(--text-normal)}
 .semlink-usage-gate-desc{font-size:.8rem;color:var(--text-muted);max-width:22rem}
+
+.semlink-usage-gate button.semlink-usage-unlock {
+    background: var(--interactive-accent);
+    color: var(--text-on-accent);
+    border: 0;
+    box-shadow: none;
+}
+.semlink-usage-gate button.semlink-usage-unlock:hover {
+    background: var(--interactive-accent-hover);
+}
 
 .semlink-usage-empty{color:var(--text-muted);font-size:.85rem;padding:.8rem 0}
 
@@ -5855,8 +6029,14 @@ body .semlink-msg-user::selection {
 	flex-direction: column;
 	max-height: 85vh;
 }
-.semlink-mcp-client-modal .modal-title {
+.modal:is([class*="semlink-"], [class*="smart-vault-"]) .modal-title:not(:empty) {
 	flex-shrink: 0;
+	padding-bottom: 16px;
+	border-bottom: 1px solid var(--background-modifier-border);
+}
+.modal:is([class*="semlink-"], [class*="smart-vault-"]):has(.modal-title:not(:empty)) > :is(.modal-header-button, .modal-close-button) {
+	inset-block-start: calc(var(--size-4-4, 16px) + 0.5lh);
+	transform: translateY(-50%);
 }
 .semlink-mcp-client-modal .modal-content {
 	flex: 1 1 auto;
@@ -5870,14 +6050,15 @@ body .semlink-msg-user::selection {
 	top: 0;
 	z-index: 2;
 	background: var(--background-primary);
-	margin-top: 10px;
+	margin-top: 0;
+	margin-bottom: 8px;
 }
 .semlink-mcp-client-modal .semlink-editor-footer {
 	position: sticky;
 	bottom: 0;
 	z-index: 2;
 	margin-top: auto;
-	padding-top: 10px;
+	padding-top: 8px;
 	background: var(--background-primary);
 	border-top: 1px solid var(--background-modifier-border);
 }/* ── 通用页：上手清单（中性卡片 + 时间轴圆点 + 进度条） ── */
@@ -6033,9 +6214,12 @@ body .semlink-msg-user::selection {
 	cursor: pointer;
 	text-align: center;
 }
-.semlink-guide-hub-btn:hover {
-	border-color: var(--interactive-accent);
-	color: var(--interactive-accent);
+@media (hover: hover) and (pointer: fine) {
+	.semlink-guide-hub-btn:not(.is-primary):hover {
+		background: color-mix(in srgb, var(--text-normal) 8%, var(--interactive-normal));
+		border-color: var(--background-modifier-border);
+		color: var(--text-normal);
+	}
 }
 .semlink-guide-hub-btn.is-primary {
 	background: var(--interactive-accent);
@@ -6058,9 +6242,6 @@ body .semlink-msg-user::selection {
 	color: var(--text-muted);
 	padding: 5px 5px 5px 8px;
 	min-height: 30px;
-}
-.semlink-history-chats-head {
-	margin-top: 16px;
 }
 .semlink-history-folders-head:hover {
 	background: var(--background-modifier-hover);
@@ -6087,40 +6268,35 @@ body .semlink-msg-user::selection {
 	font-weight: inherit;
 	color: inherit;
 }
-.semlink-history-folders-head .semlink-history-folder-add {
+.semlink-history-folders-head .semlink-history-section-toggle {
 	display: flex;
-	flex-shrink: 0;
-	color: var(--text-muted);
-	border-radius: 5px;
-	padding: 2px;
+	align-items: center;
+	justify-content: flex-start;
+	flex: 1 1 auto;
+	gap: 6px;
+	height: 24px;
+	padding: 0;
+	border: none;
+	background: transparent;
+	box-shadow: none;
+	color: inherit;
+	font: inherit;
+	text-align: left;
 }
-.semlink-history-folders-head .semlink-history-folder-add:hover {
-	color: var(--interactive-accent);
-	background: var(--background-modifier-hover);
-}/* 「对话」组头的归档切换图标（2026-11-19 拍板二改）：组头行最右端
-   （margin-left:auto 与 Projects 组的 ⊕ 位置对应），归档态 accent 高亮。 */
-.semlink-history-folders-head .semlink-history-folder-arch {
+.semlink-history-section-actions {
 	display: flex;
-	flex-shrink: 0;
-	margin-left: auto;
-	color: var(--text-muted);
-	border-radius: 5px;
-	padding: 2px;
-	cursor: pointer;
+	align-items: center;
+	gap: 2px;
 }
-.semlink-history-folders-head .semlink-history-folder-arch:hover {
-	color: var(--text-accent);
+.semlink-history-section-actions .semlink-history-head-btn {
+	flex: none;
+	width: 22px;
+	height: 24px;
+	padding: 0;
 }
-.semlink-history-folders-head .semlink-history-folder-arch .svg-icon,
-.semlink-history-folders-head .semlink-history-folder-arch svg {
+.semlink-history-section-actions .svg-icon {
 	width: 14px;
 	height: 14px;
-}
-.semlink-history-folders-head .semlink-history-folder-arch.is-active {
-	color: var(--interactive-accent);
-}
-.semlink-history-folders-head.is-archived .semlink-history-folder-name {
-	color: var(--interactive-accent);
 }
 .semlink-history-folders-head.is-locked {
 	color: var(--text-faint);
@@ -6129,15 +6305,7 @@ body .semlink-msg-user::selection {
 	display: flex;
 	flex-shrink: 0;
 }
-@container settings (max-width: 560px) {
-    /* Model 页单列钻入已是全宽级通用形态（见 .semlink-mt 基线），
-       窄幅无需额外规则；这里只保留真正窄幅专属的条目。 */    /* 密钥行不再折行：输入框 flex-1 + 激活钮行内固定宽——通栏 disabled
-       淡紫大块像"没填完的填空"，一行式是表单的干净解 */
-    .semlink-license-keyrow .semlink-license-apply {
-        flex: 0 0 auto;
-        min-width: 88px;
-    }
-}/* 极窄容器 ≤480px：标题/问候纵排、卡片内边距收紧、语言下拉放开限宽 */
+/* 极窄容器 ≤480px：标题/问候纵排、卡片内边距收紧、语言下拉放开限宽 */
 @container settings (max-width: 560px) {
     .smart-vault-settings .semlink-settings-heading-left {
         display: flex;
@@ -6204,7 +6372,7 @@ body .semlink-msg-user::selection {
 .semlink-search-view.semlink-main-tab .semlink-search-status,
 .semlink-search-view.semlink-main-tab .semlink-search-messages,
 .semlink-search-view.semlink-main-tab .semlink-search-footer {
-    max-width: min(1080px, calc(100% - 32px));
+    max-width: var(--semlink-chat-column-width, min(1080px, calc(100% - 32px)));
 }
 /* 设置屏豁免 1080 限宽（用户拍板"左右空间充分利用"）：设置布局自带
    菜单列+面板的两栏宽度管理，1080+margin auto 会在宽窗左侧拖出大空白
@@ -6244,6 +6412,19 @@ body .semlink-msg-user::selection {
 .workspace-leaf-content .semlink-search-view.semlink-menu-persistent {
     padding-left: 280px;
     transition: padding-left 0.25s ease;
+}
+.workspace-leaf-content .semlink-search-view:is(.semlink-main-tab, .semlink-settings-active, .semlink-guide-active) {
+    padding-right: 0;
+}
+.workspace-leaf-content .semlink-search-view:is(.semlink-main-tab, .semlink-settings-active, .semlink-guide-active):not(.semlink-menu-persistent) {
+    padding-left: 0;
+}
+.workspace-leaf-content .semlink-search-view.semlink-main-tab:not(.semlink-settings-active, .semlink-guide-active) {
+    --semlink-chat-column-width: min(1080px, calc(100% - 2 * (var(--semlink-page-inset) - 12px)));
+}
+.workspace-leaf-content .semlink-search-view:not(.semlink-main-tab, .semlink-settings-active, .semlink-guide-active) {
+    /* The chat header, messages and composer already contribute 12px each. */
+    padding-inline: calc(var(--semlink-page-inset) - 12px);
 }/* 排队卡片的 Steer（插队优先）按钮 */
 .semlink-queue-steer {
     display: inline-flex;
@@ -6301,12 +6482,6 @@ body .semlink-msg-user::selection {
         width: auto;
         min-width: 0;
         max-width: 100%;
-    }    /* ── 通用：许可卡窄幅收紧 + 清单行收紧 ── */
-    .semlink-license-card {
-        padding: 12px 14px;
-    }
-    .semlink-license-price {
-        font-size: 24px;
     }
     .semlink-checklist-row {
         gap: 10px;
@@ -6331,7 +6506,7 @@ body .semlink-msg-user::selection {
        与宽幅统一为竖向分组卡列表，只收紧行高与图标；拖拽/开关/跑马灯
        原样保留；单列钻入后名称不再限宽，卡片全宽即名称全宽） ── */
     .smart-vault-settings .semlink-mt-provider {
-        padding: 8px 12px;
+        padding: 8px var(--semlink-provider-row-inset, 12px);
     }
     .smart-vault-settings .semlink-mt-provider-logo .semlink-mt-logo-svg,
     .smart-vault-settings .semlink-mt-provider-logo svg,
@@ -6620,94 +6795,6 @@ body .semlink-msg-user::selection {
 .smart-vault-settings .semlink-btn-block {
     width: 100%;
     height: 40px;
-}/* busy spinner（激活/停用/CTA 共用） */
-.semlink-settings-root :is(.semlink-license-cta, .semlink-license-apply, .semlink-license-deactivate).is-busy::before {
-    content: "";
-    display: inline-block;
-    width: 12px;
-    height: 12px;
-    margin-right: 8px;
-    border: 2px solid color-mix(in srgb, currentColor 30%, transparent);
-    border-top-color: currentColor;
-    border-radius: 50%;
-    animation: semlink-spin 0.8s linear infinite;
-}/* ═══ 通用页：许可营销卡（白卡材质，与功能卡同一节奏） ═══
-   曾用 accent 淡染整卡：营销页语言搬进设置页、一屏五处紫，已废弃——
-   紫色只留给 badge 与 CTA 两处，卡体回归分组白卡。 */
-.semlink-license-card {
-    background: var(--sl-card, var(--background-primary));
-    border: none;
-    border-radius: var(--sl-radius-card);
-    padding: 14px 16px;
-    margin-bottom: 20px;
-    min-width: 0;
-}
-.semlink-license-card-head {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin-bottom: 10px;
-}
-.semlink-license-card-logo {
-    display: flex;
-    color: var(--interactive-accent);
-}
-.semlink-license-card-logo .svg-icon {
-    width: 20px;
-    height: 20px;
-}
-.semlink-license-card-title {
-    font-size: 15px;
-    font-weight: 650;
-    letter-spacing: -0.01em;
-    color: var(--text-normal);
-}
-.semlink-license-card-badge {
-    margin-left: auto;
-    background: hsla(var(--interactive-accent-hsl), 0.14);
-    color: var(--interactive-accent);
-    font-size: 11px;
-    font-weight: 600;
-    border-radius: 999px;
-    padding: 3px 10px;
-    letter-spacing: 0.02em;
-    white-space: nowrap;
-}
-.semlink-license-headline {
-    font-size: 15px;
-    font-weight: 600;
-    letter-spacing: -0.01em;
-    line-height: 1.3;
-    color: var(--text-normal);
-    margin-bottom: 2px;
-}
-.semlink-license-sub {
-    font-size: 12.5px;
-    line-height: 1.45;
-    color: var(--text-muted);
-    margin-bottom: 14px;
-}
-.semlink-license-pricerow {
-    display: flex;
-    align-items: baseline;
-    gap: 8px;
-    margin-bottom: 12px;
-}
-.semlink-license-price {
-    font-size: 26px;
-    font-weight: 700;
-    letter-spacing: -0.02em;
-    line-height: 1;
-    color: var(--text-normal);
-}
-.semlink-license-was {
-    font-size: 13px;
-    color: var(--text-muted);
-    text-decoration: line-through;
-}
-.semlink-license-lifetime {
-    font-size: 12px;
-    color: var(--text-faint);
 }
 .semlink-license-note {
     display: block;
@@ -6716,62 +6803,7 @@ body .semlink-msg-user::selection {
     color: var(--text-muted);
     padding: 4px 0;
 }
-/* CTA 收一档（40→36）：白卡里通栏大块紫已经足够重，不再加高 */
-.smart-vault-settings .semlink-license-cta {
-    height: 36px;
-}/* 密钥激活卡（中性设置卡） */
-.semlink-license-keycard {
-    margin-bottom: 20px;
-    padding: 12px 16px 14px;
-}
-/* 卡内嵌态（用户拍板"把这两个放在一个卡片"）：营销卡下半段，顶部
-   hairline 分隔、负 margin 抵消卡内衬让色块贴满卡宽，无独立卡壳 */
-.semlink-license-keycard-inset {
-    margin: 14px -16px -14px;
-    padding: 12px 16px 14px;
-    border-top: 1px solid var(--sl-sep);
-}
-/* Activate key 标签加粗（用户拍板"这个样式加粗"）：升为行标题规格 */
-.semlink-license-keylabel {
-    font-size: 13.5px;
-    font-weight: 600;
-    color: var(--text-normal);
-    margin: 0 2px 8px;
-}
-.semlink-license-keyrow {
-    display: flex;
-    gap: var(--sl-space-2);
-    min-width: 0;
-}
-.semlink-license-keyinput {
-    flex: 1 1 auto;
-    min-width: 0;
-    height: 32px;
-    padding: 0 12px;
-    border-radius: var(--sl-radius-inner);
-    border: 1px solid var(--background-modifier-border);
-    background: var(--background-secondary);
-    font-size: 13px;
-}
-.semlink-license-keyinput:focus-visible {
-    outline: 2px solid hsla(var(--interactive-accent-hsl), 0.5);
-    outline-offset: 1px;
-}
-.semlink-license-keyinput.is-error {
-    border-color: var(--text-error);
-}
-.semlink-license-keyerror {
-    display: none;
-    margin-top: 6px;
-    font-size: 12.5px;
-    line-height: 1.45;
-    color: var(--text-error);
-}
-.semlink-license-keycard.has-error .semlink-license-keyerror {
-    display: block;
-    /* 淡入引导视线而非突袭：错误出现时用户往往正盯着输入框 */
-    animation: semlink-fade-in 0.15s ease-out;
-}/* ╕═ 通用页：快速开始清单 ╕ */
+/* ╕═ 通用页：快速开始清单 ╕ */
 .semlink-checklist {
     margin-bottom: 20px;
 }
@@ -7089,6 +7121,14 @@ body .semlink-msg-user::selection {
 	outline: 2px solid hsla(var(--interactive-accent-hsl), 0.5);
 	outline-offset: 1px;
 }
+.semlink-settings-root .semlink-collapse-head:focus {
+	outline: none;
+	box-shadow: none;
+}
+.semlink-settings-root .semlink-collapse-head:focus-visible .semlink-collapse-label {
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
 .semlink-collapse-chevron {
 	display: flex;
 	color: var(--text-faint);
@@ -7359,10 +7399,7 @@ body .semlink-msg-user::selection {
 	   说明句是普通文本，显式恢复换行。 */
 	white-space: normal;
 }
-.semlink-mcp-debug-head {
-	margin: 4px 4px 12px;
-	width: calc(100% - 8px);
-}/* 弹窗：字段包（label + input + 行内错误行 12.5px 红） */
+/* 弹窗：字段包（label + input + 行内错误行 12.5px 红） */
 .semlink-mcp-field {
 	display: flex;
 	flex-direction: column;
@@ -7371,6 +7408,59 @@ body .semlink-msg-user::selection {
 }
 .semlink-mcp-field .semlink-editor-input {
 	margin-bottom: 0;
+}
+.semlink-mcp-edit-form .semlink-mcp-field {
+	margin-bottom: 0;
+}
+.semlink-mcp-edit-form .semlink-editor-field-label {
+	margin-bottom: 5px;
+}
+.semlink-mcp-edit-form .semlink-editor-select {
+	margin-bottom: 0;
+}
+.semlink-mcp-headers-heading {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin-bottom: 5px;
+}
+.semlink-mcp-headers-heading .semlink-editor-field-label {
+	margin: 0;
+}
+.semlink-mcp-header-list {
+	display: grid;
+	grid-auto-rows: 30px;
+	align-content: start;
+	gap: 6px;
+	block-size: 66px;
+	overflow-y: auto;
+	scrollbar-gutter: stable;
+}
+.semlink-mcp-header-row {
+	display: grid;
+	grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+	align-items: center;
+	gap: 6px;
+}
+.semlink-mcp-header-row .semlink-editor-input {
+	min-width: 0;
+	height: 30px;
+}
+.semlink-mcp-edit-modal.smart-vault-settings .semlink-editor-input:focus {
+	box-shadow: none;
+	outline: none;
+}
+.semlink-mcp-client-modal .semlink-mcp-header-button {
+	display: grid;
+	place-items: center;
+	width: 26px;
+	height: 26px;
+	padding: 0;
+}
+.semlink-mcp-header-button .svg-icon {
+	width: 14px;
+	height: 14px;
 }
 .semlink-mcp-field-error {
 	display: none;
@@ -7385,11 +7475,7 @@ body .semlink-msg-user::selection {
 .semlink-mcp-field.has-error .semlink-editor-input {
 	border-color: var(--text-error);
 }
-/* JSON 视图的复制按钮 */
-.semlink-mcp-json-copy {
-	margin-top: 10px;
-	align-self: flex-start;
-}/* （详情页内大标题已移除：窄幅顶条品牌位/宽幅菜单胶囊承担归属，面板内同名标题属重复。） */
+/* （详情页内大标题已移除：窄幅顶条品牌位/宽幅菜单胶囊承担归属，面板内同名标题属重复。） */
 /* 空状态（契约 §3.6）：icon + 一句话，纵向居中于卡内，min-height 96px */
 .semlink-share-empty {
 	display: flex;
@@ -7642,11 +7728,7 @@ body .semlink-msg-user::selection {
     }
 }
 @media (prefers-reduced-transparency: reduce) {
-    /* 营销卡已是白卡实底，无需降透明处理；badge 仍为淡染，保留实底化 */
     .smart-vault-settings .semlink-btn-secondary {
-        background: var(--background-modifier-hover);
-    }
-    .semlink-license-card-badge {
         background: var(--background-modifier-hover);
     }
     .semlink-shareq-revoke {
@@ -7656,16 +7738,11 @@ body .semlink-msg-user::selection {
     .smart-vault-settings .semlink-mt-provider.is-active {
         background: var(--background-modifier-hover);
     }
-}/* ── MCP 打磨：URL 行内嵌 flex（label 容器非 flex 会让长 URL 挤飞 copy 钮）
-   与调试折叠头两行高度自洽 ── */
+}/* ── MCP 打磨：URL 行内嵌 flex（label 容器非 flex 会让长 URL 挤飞 copy 钮） ── */
 .semlink-mcp-url-row .semlink-row-label {
 	display: flex;
 	align-items: center;
 	gap: var(--sl-space-2);
-}
-.semlink-mcp-debug-head {
-	height: auto;
-	padding: 10px 12px;
 }
 .semlink-collapse-labels {
 	gap: 2px;
@@ -7794,10 +7871,8 @@ body .semlink-msg-user::selection {
 .smart-vault-settings .semlink-mt-rows-card > * + *::before {
     display: none;
 }
-/* MCP 卡同款豁免（用户拍板"上面的 MCP 参考下面 MCP 的样子"）：外部
-   服务卡是无分割线的整块白卡，内置服务卡的行间 hairline 去掉后两者
-   观感一致 */
-.smart-vault-settings .semlink-mcp-card > * + *::before {
+/* The external server list uses a flat card. */
+.smart-vault-settings .semlink-mcp-card:not(.semlink-mcp-built-in-card) > * + *::before {
     display: none;
 }
 /* 窗口化渲染的占位块：只占高不 paints，代表视口外未渲染的行区间 */
@@ -8018,18 +8093,7 @@ body .semlink-msg-user::selection {
     outline-offset: -2px;
 }/* 开关沿用主题 accent：与聊天视图同一控件同一颜色——用户感知到的是
    "体系"，而不是"进设置换了个皮肤"（曾试过 iOS 系统绿仅设置作用域，
-   半套体系比不一致更难受，已废弃）。 *//* 控件填充与输入：12% 灰、无边框、10px 圆角（Git 行内输入拆除后只剩
-   许可证密钥框用本组；license 区块的基线 border 款被此处同权重后序覆盖） */
-.semlink-license-keyinput,
-.semlink-license-keyinput:focus-visible {
-    background: var(--sl-fill);
-    border: none;
-    border-radius: 10px;
-}
-.semlink-license-keyinput:focus-visible {
-    outline: 2px solid hsla(var(--interactive-accent-hsl), 0.45);
-    outline-offset: 0;
-}
+   半套体系比不一致更难受，已废弃）。 */
 .semlink-license-pricecard {
     background: var(--sl-fill);
 }
@@ -8099,9 +8163,7 @@ body .semlink-msg-user::selection {
    本清单必须带同样的 .semlink-settings-root 前缀（0-2-0 + 靠后源序）才能赢——
    曾经写成单类（0-1-0）导致整块规则长期失效，空状态卡再现游离横线。 */
 .semlink-settings-root .semlink-share-empty > * + *::before,
-.semlink-settings-root .semlink-license-keycard > * + *::before,
 .semlink-settings-root .semlink-license-pricecard > * + *::before,
-.semlink-settings-root .semlink-license-card > * + *::before,
 .semlink-settings-root .semlink-mt-empty > * + *::before,
 .semlink-settings-root .semlink-mt-noresults > * + *::before {
     content: none;
@@ -8288,6 +8350,10 @@ body .semlink-msg-user::selection {
        .semlink-hidden——本规则原 display:flex !important 为反压工具类
        而设，随 !important 清零一并摘除）；隐藏态不可交互（visibility）。 */
 }
+.semlink-search-action-dock:not(.semlink-hidden) + .semlink-search-footer .semlink-scroll-bottom-btn {
+    /* Account for the composer's 1px border in addition to the 26px row and 5px gap. */
+    top: -32px;
+}
 .semlink-scroll-bottom-btn:hover {
     /* 悬停轻微变色（2026-11-23 用户拍板）：图标略加深 + 边框微深，
        不再变紫。 */
@@ -8469,10 +8535,10 @@ body .semlink-msg-user::selection {
 }
 /* 创建/编辑弹窗：ZCode 式（2026-11-22 用户拍板）——标签在上、通栏
    输入、虚线知识范围选择区、无内联新建文件夹、深色主按钮（同导出钮） */
-.semlink-project-modal {
+:is(.semlink-project-modal, .semlink-project-folder-modal) {
     width: 540px;
 }
-.semlink-project-modal .modal-content {
+:is(.semlink-project-modal, .semlink-project-folder-modal) .modal-content {
     padding: 20px 24px;
 }
 .semlink-project-modal h3 {
@@ -8505,6 +8571,85 @@ body .semlink-msg-user::selection {
 .semlink-project-folders {
     margin-bottom: 4px;
 }
+.semlink-project-scope {
+    padding: 16px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 8px;
+    background: var(--background-primary);
+    text-align: center;
+}
+.semlink-project-scope.has-selected-folders {
+    padding: 0;
+    text-align: start;
+}
+.semlink-project-scope-value {
+    margin-bottom: 8px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--text-muted);
+    font-size: 13px;
+}
+.semlink-project-scope .semlink-project-folder-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 5px 10px;
+    border: 0;
+    border-radius: 999px;
+    background: var(--background-modifier-hover);
+    box-shadow: none;
+    color: var(--text-normal);
+    cursor: pointer;
+    font-size: 13px;
+}
+.semlink-project-scope.has-selected-folders .semlink-project-folder-trigger {
+    justify-content: flex-start;
+    width: 100%;
+    min-height: 42px;
+    padding: 0 12px;
+    border-top: 1px solid var(--background-modifier-border);
+    border-radius: 0 0 8px 8px;
+    background: transparent;
+}
+.semlink-project-scope.has-selected-folders .semlink-project-folder-trigger:hover {
+    background: var(--background-modifier-hover);
+}
+.semlink-project-selected-folders {
+    margin: 0;
+    padding: 0;
+    max-height: min(220px, 35vh);
+    overflow-y: auto;
+    list-style: none;
+}
+.semlink-project-selected-folder {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 42px;
+    padding: 6px 12px;
+    font-size: 13px;
+}
+.semlink-project-selected-folder + .semlink-project-selected-folder {
+    border-top: 1px solid var(--background-modifier-border);
+}
+.semlink-project-selected-folder .semlink-project-folder-name {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.semlink-project-selected-folder-icon {
+    flex: none;
+    color: var(--text-muted);
+}
+.semlink-project-folder-remove {
+    flex: none;
+}
+.semlink-project-folder-trigger .svg-icon,
+.semlink-project-selected-folder-icon .svg-icon {
+    display: block;
+    width: 14px;
+    height: 14px;
+}
 .semlink-project-folder-list {
     /* 固定 5 行高（2026-11-23 用户拍板）：行 = 7px×2 内衬 + ~18px 行盒
        ≈ 32px，5 行 160px + 上下内衬 8px——不足 5 行时面板不收缩。 */
@@ -8512,19 +8657,15 @@ body .semlink-msg-user::selection {
     overflow-y: auto;
     padding: 4px 6px;
 }
-/* 折叠 chevron（2026-11-23 一版，被下钻面板取代——保留类防残留样式） */
-.semlink-project-folder-chev,
-.semlink-project-folder-children { display: none; }
-/* 面板壳（虚线选择区）：面包屑 + 行列表一体（2026-11-23 用户拍板，
-   参考钉钉选人面板的逐级下钻交互）。 */
 .semlink-project-folder-panel {
-    /* 实线边框（2026-11-23 用户拍板「边框改成实线」）：原虚线。 */
+    margin-top: 10px;
     border: 1px solid var(--background-modifier-border);
     border-radius: 8px;
     background: var(--background-primary);
+    text-align: start;
 }
 /* 按钮区上方的分割线去掉（2026-11-23 用户拍板）：仅项目弹窗范围。 */
-.semlink-project-modal .semlink-editor-footer {
+:is(.semlink-project-modal, .semlink-project-folder-modal) .semlink-editor-footer {
     border-top: none;
     padding-top: 0;
 }
@@ -8613,33 +8754,15 @@ body .semlink-msg-user::selection {
 .semlink-project-crumb-main:hover {
     background: var(--background-modifier-hover);
 }
-/* 「全选」居左（2026-11-23 用户拍板）：复选框 + 文字；悬停整块灰底
-   （2026-11-23 追加拍板），内衬成按钮块与「下级」一致。 */
-.semlink-project-selectall {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: 12.5px;
-    color: var(--text-muted);
-    cursor: pointer;
-    flex: none;
-    /* 复选框与下方文件夹列左对齐（2026-11-23 用户拍板）：crumb 内距 8
-       + chip 左内距 12 = 20px = 列表内距 6 + 行内距 6 + 文件夹 chip 内距 8。 */
-    padding: 3px 8px 3px 12px;
-    border-radius: 6px;
-}
-.semlink-project-selectall:hover {
+.semlink-project-folder-modal .semlink-project-all-folders[aria-pressed="true"] {
     background: var(--background-modifier-hover);
     color: var(--text-normal);
 }
-.semlink-project-selectall input,
-.semlink-project-selectall-label {
-    cursor: pointer;
-}
 /* 「下级」入口（钉钉式）：network 图标 + 文字；内衬成按钮块，悬停
    整块灰底（2026-11-23 用户拍板）。 */
-.semlink-project-folder-down {
+.semlink-project-folder-modal .semlink-project-folder-down {
     margin-left: auto;
+    height: auto;
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -8663,16 +8786,10 @@ body .semlink-msg-user::selection {
     text-overflow: ellipsis;
     white-space: nowrap;
 }
-.semlink-project-folders-hint {
-    color: var(--text-faint);
-    font-size: 12px;
-    text-align: center;
-    margin-top: 8px;
-}
 /* ──── 全局显隐工具类（收尾追加保证文件序取胜，见 5240s 工具类注释）── */
 .semlink-hidden.semlink-hidden {
     /* 双类 0-2-0 + 文件序末尾：同特异性平局靠本规则靠后取胜（如
-       .semlink-drag-overlay 的 display:flex、action-dock 基础 flex）；
+       .semlink-drag-overlay 的 display:flex）；
        2026-11-26 弃 display:none !important（审查器 CSS lint 逐条点名），
        「hidden 即 hidden」语义由双类特异性 + 文件序共同保障——凡自带
        0-3-0+ display 规则的元素不得用本工具类隐藏（改专用状态类）。 */
@@ -8776,7 +8893,7 @@ body .semlink-msg-user::selection {
     transform: rotate(90deg);
 }
 .semlink-document-options-body {
-    padding: 3px 12px 6px;
+    padding: 0 14px;
     border-radius: 12px;
     background: var(--background-primary);
 }
@@ -8810,4 +8927,237 @@ body .semlink-msg-user::selection {
     border-radius: 6px;
     background-color: var(--background-primary-alt);
     box-shadow: none;
+}
+.semlink-document-options-body > .semlink-row {
+    gap: 12px;
+    min-height: 58px;
+    padding: 9px 2px;
+}
+.semlink-document-options-body > .semlink-row[hidden] { display: none; }
+.semlink-document-options-body > .semlink-row ~ .semlink-row,
+.semlink-document-oss-fields:not([hidden]) {
+    border-top: 1px solid var(--background-modifier-border);
+}
+.semlink-document-oss-fields { padding: 4px 2px; }
+.semlink-document-options-body .semlink-row-desc {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.semlink-document-options-body .semlink-document-setup-button {
+    flex: none;
+    min-height: 32px;
+    padding: 0 14px;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 7px;
+    background: var(--background-primary);
+    color: var(--text-normal);
+    box-shadow: none;
+}
+.semlink-document-options-body .semlink-document-setup-button:hover {
+    border-color: var(--background-modifier-border-hover);
+}
+
+.semlink-document-screen.is-ocr-setup > :not(.semlink-ocr-setup) { display: none; }
+.semlink-ocr-setup {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    padding: 16px 0;
+}
+.semlink-ocr-flow {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+}
+.semlink-ocr-setup .semlink-guide-stepper {
+    align-self: center;
+}
+.semlink-ocr-setup .semlink-guide-provider-grid {
+    max-height: min(310px, 43vh);
+}
+.semlink-ocr-setup button.semlink-guide-provider-card {
+    height: auto;
+    min-height: 44px;
+    background: var(--background-primary);
+    box-shadow: none;
+}
+.semlink-ocr-setup button.semlink-guide-provider-card.is-current {
+    background: var(--background-modifier-hover);
+}
+.semlink-ocr-setup .semlink-guide-body {
+    width: 100%;
+}
+.semlink-ocr-form .semlink-guide-fieldlabel {
+    display: grid;
+    gap: 6px;
+}
+.semlink-ocr-provider-options {
+    width: 100%;
+}
+.semlink-ocr-provider-options > summary {
+    display: list-item;
+    list-style-position: inside;
+}
+.semlink-ocr-choice {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.semlink-ocr-model-list {
+    width: 100%;
+    max-height: min(240px, 35vh);
+    margin: 0;
+}
+.semlink-ocr-model-list .semlink-guide-model-main {
+    overflow-wrap: anywhere;
+}
+.semlink-ocr-setup-hint {
+    margin: 4px 0;
+    font-size: 12px;
+    color: var(--text-muted);
+}
+
+.semlink-share-screen .semlink-share-empty > * + * { border-top: 0; }
+
+.semlink-settings-root .semlink-link-group-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+.smart-vault-settings .semlink-link-group-heading .semlink-link-group-action {
+    min-height: 26px;
+    height: 26px;
+    padding: 0 8px;
+    font-size: 12px;
+}
+.smart-vault-settings .semlink-link-group-heading .semlink-link-group-icon-action {
+    width: 26px;
+    padding: 0;
+}
+.semlink-link-group-icon-action .svg-icon {
+    width: 14px;
+    height: 14px;
+}
+.semlink-settings-root :is(.semlink-model-preferences, .semlink-mcp-built-in-card, .semlink-advanced-features) > .semlink-row + .semlink-row::before {
+    inset-inline: 16px;
+    background: color-mix(in srgb, var(--text-normal) 9%, transparent);
+}
+.semlink-general-dropdown {
+    position: relative;
+    width: min(240px, 58%);
+}
+.smart-vault-settings .semlink-general-dropdown select.dropdown {
+    appearance: none;
+    width: 100%;
+    min-width: 0;
+    height: 30px;
+    padding-inline: 4px 26px;
+    background: transparent;
+    border: none;
+    box-shadow: none;
+    outline: none;
+    text-align: end;
+    text-overflow: ellipsis;
+    cursor: pointer;
+}
+.smart-vault-settings .semlink-general-dropdown select.dropdown:is(:hover, :focus) {
+    border: none;
+    box-shadow: none;
+    outline: none;
+}
+.semlink-general-dropdown-icon {
+    position: absolute;
+    inset-inline-end: 3px;
+    top: 50%;
+    transform: translateY(-50%);
+    display: grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    background: var(--sl-fill);
+    color: var(--text-muted);
+    pointer-events: none;
+}
+.semlink-general-dropdown-icon .svg-icon {
+    width: 12px;
+    height: 12px;
+}
+.semlink-general-dropdown:has(> select:active) > .semlink-general-dropdown-icon {
+    background: color-mix(in srgb, var(--text-normal) 22%, var(--sl-fill));
+    color: var(--text-normal);
+}
+.semlink-general-dropdown:has(> select:focus-visible) > .semlink-general-dropdown-icon .svg-icon {
+    stroke-width: 3;
+}
+@media (hover: hover) and (pointer: fine) {
+    .smart-vault-settings .semlink-guide-row-card .semlink-btn-white:hover {
+        background: color-mix(in srgb, var(--text-normal) 7%, var(--sl-card));
+        border-color: var(--background-modifier-border);
+    }
+}
+.semlink-model-preferences .semlink-row-title {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.semlink-search-view:is(.semlink-settings-active, .semlink-guide-active) .semlink-search-messages {
+    max-width: none;
+    /* The stable scrollbar gutter provides the final 6px on the right. */
+    padding-inline: var(--semlink-page-inset) calc(var(--semlink-page-inset) - 6px);
+}
+.semlink-search-view:is(.semlink-settings-active, .semlink-guide-active) .semlink-search-header.semlink-guide-corners {
+    width: 100%;
+    max-width: none;
+    margin-inline: 0;
+    padding-inline: 0;
+}
+.semlink-search-view.semlink-settings-active .semlink-search-header.semlink-usage-corners {
+    max-width: 1080px;
+    padding-inline: var(--semlink-page-inset);
+}
+.semlink-search-welcome.semlink-search-welcome-guide,
+.semlink-search-welcome.semlink-settings-screen,
+.semlink-search-welcome.semlink-usage-screen {
+    padding-inline: 0;
+}
+.semlink-search-welcome.semlink-usage-screen {
+    max-width: 1080px;
+}
+.semlink-search-welcome.semlink-usage-screen.semlink-document-screen {
+    max-width: 560px;
+}
+.semlink-search-welcome.semlink-usage-screen.semlink-statistics-screen {
+    padding-bottom: 8px;
+}
+.semlink-search-view.semlink-settings-active .semlink-search-messages:has(> .semlink-settings-page) {
+    --semlink-settings-scroll-edge: 4px;
+    width: calc(100% - var(--semlink-settings-scroll-edge));
+    margin-inline: 0 var(--semlink-settings-scroll-edge);
+    padding-inline: 0;
+    overflow: hidden;
+    scrollbar-gutter: auto;
+}
+.semlink-search-view.semlink-settings-active .semlink-search-header.semlink-settings-corners.semlink-guide-corners {
+    padding-inline: var(--semlink-page-inset) calc(var(--semlink-page-inset) - var(--semlink-settings-scroll-edge));
+}
+.semlink-search-welcome.semlink-settings-page {
+    /* Keep the content centered independently of the right-edge scrollbar. */
+    --semlink-settings-inset: max(var(--semlink-page-inset), calc((100% + var(--semlink-settings-scroll-edge) - 784px) / 2));
+    max-width: none;
+    padding-bottom: 8px;
+}
+.semlink-settings-page .semlink-settings-menu-col {
+    width: auto;
+    margin-left: var(--semlink-settings-inset);
+    margin-right: calc(var(--semlink-settings-inset) - var(--semlink-settings-scroll-edge));
+}
+.semlink-settings-page .semlink-settings-panel {
+    scrollbar-gutter: stable;
+    padding-left: var(--semlink-settings-inset);
+    padding-right: calc(var(--semlink-settings-inset) - var(--semlink-settings-scroll-edge) - 6px);
+    padding-bottom: 8px;
 }

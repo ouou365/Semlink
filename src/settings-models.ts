@@ -1430,7 +1430,7 @@ export async function fetchModelIds(
 	const url = `${v1Base(base)}/models`;
 	const headers: Record<string, string> = apiFormat === "anthropic"
 		? { "x-api-key": apiKey, "anthropic-version": "2023-06-01" }
-		: { Authorization: `Bearer ${apiKey}` };
+		: apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
 	const resp = await raceTimeout(requestUrl({ url, method: "GET", headers, throw: false }));
 	if (!resp || resp.status !== 200) {
 		const status = resp?.status ?? 0;
@@ -1440,7 +1440,7 @@ export async function fetchModelIds(
 	if (!Array.isArray(data)) return [];
 	const out: Array<{ id: string; contextWindow?: number }> = [];
 	for (const entry of data) {
-		if (typeof entry === "object" || entry === null) continue;
+		if (typeof entry !== "object" || entry === null) continue;
 		const id = (entry as { id?: unknown }).id;
 		if (typeof id !== "string" || id.length === 0) continue;
 		const ctx = contextOf(entry);
@@ -1729,7 +1729,7 @@ class KeyModal extends Modal {
 		if (this.opts.keysUrl) {
 			const linkBtn = labelRow.createDiv({
 				cls: "semlink-mt-config-link is-clickable",
-				attr: { "aria-label": t("editorGetKey"), title: t("editorGetKey") },
+				attr: { "aria-label": t("editorGetKey") },
 			});
 			setIcon(linkBtn, "external-link");
 			linkBtn.addEventListener("click", () => window.open(this.opts.keysUrl));
@@ -2273,7 +2273,7 @@ function renderDraftEditor(
 		const dedupeKey = iconDedupeKey(svg);
 		if (seenSvgs.has(dedupeKey)) continue;
 		seenSvgs.add(dedupeKey);
-		const swatch = iconGrid.createDiv({ cls: "semlink-icon-swatch", attr: { title: key } });
+		const swatch = iconGrid.createDiv({ cls: "semlink-icon-swatch", attr: { "aria-label": key } });
 		setSvgIcon(swatch, svg);
 		swatches.set(key, swatch);
 		swatch.addEventListener("click", () => {
@@ -2846,13 +2846,18 @@ export function renderModelsTab(
 		st.selected = rows[0]?.key ?? "";
 	}
 
-	// 状态胶囊：只显示 ON（用户拍板新语义"配置了 Key + 至少开启一个模型"
-	// 才算 On——头部总开关已撤，模型全关即供应商关）。未配置一律无徽标
-	// （用户拍板"不要显示OFF"）。
-	const pillState = (r: Row): "on" | "" => {
-		if (!r.live) return "";
-		if (!(r.live.apiKey?.trim() || r.live.noAuth)) return "";
-		return r.live.models.some((m) => m.enabled === true) ? "on" : "";
+	// A provider is on once configured and at least one model is enabled.
+	const isProviderOn = (r: Row): boolean => {
+		const live = r.live;
+		return !!(live && (live.apiKey?.trim() || live.noAuth) && live.models.some(model => model.enabled === true));
+	};
+	const updateProviderDot = (row: HTMLElement, enabled: boolean): void => {
+		const dot = row.querySelector(".semlink-mt-provider-dot");
+		if (!enabled) {
+			dot?.remove();
+		} else if (!dot) {
+			row.createSpan({ cls: "semlink-mt-provider-dot", attr: { role: "img", "aria-label": t("mtEnabled") } });
+		}
 	};
 
 	const wrap = containerEl.createDiv({ cls: "semlink-mt" });
@@ -3002,16 +3007,7 @@ export function renderModelsTab(
 		appendProviderLogo(logo, r.live?.icon || r.name, "semlink-mt-logo-svg");
 		const info = row.createDiv({ cls: "semlink-mt-provider-info" });
 		info.createDiv({ cls: "semlink-mt-provider-name", text: r.name });
-		// 状态胶囊：只显示 ON（已落实例 + 有 Key/noAuth + 未关总开关）；
-		// 关闭态与未配置一律无徽标（用户拍板"不要显示OFF"）。无徽标时
-		// 不创建 div——空胶囊常驻会吃掉名称宽度（嵌套长名截断的病根）。
-		const pill = pillState(r);
-		if (pill) {
-			row.createDiv({
-				cls: `semlink-mt-provider-pill is-${pill}`,
-				text: "ON",
-			});
-		}
+		updateProviderDot(row, isProviderOn(r));
 	};
 
 	// 系列组行（用户拍板"不要文件夹"）：整组渲染为单行，点击弹选型窗
@@ -3071,10 +3067,7 @@ export function renderModelsTab(
 		}
 		const info = row.createDiv({ cls: "semlink-mt-provider-info" });
 		info.createDiv({ cls: "semlink-mt-provider-name", text: node.name });
-		// ON 徽标：任一成员点亮即显示（组行不是供应商实体，逐成员判定）
-		if (node.members.some((m) => pillState(m))) {
-			row.createDiv({ cls: "semlink-mt-provider-pill is-on", text: "ON" });
-		}
+		updateProviderDot(row, node.members.some(isProviderOn));
 		const openPicker = (): void => {
 			// 已配置过接入源的系列（用户拍板）：点行直接进详情，不再弹
 			// 选型窗——选中成员存在 live 实例（接入源已落定）即直进；
@@ -3188,20 +3181,12 @@ export function renderModelsTab(
 		return String(n);
 	};
 
-	// 左栏状态胶囊就地同步（Key 保存/总开关翻转后不整页刷新）
-	const syncProviderPill = (row: Row): void => {
-		const rowEl = list.querySelector(`[data-key="${row.key}"]`);
+	// Refresh the provider or series indicator in place after a settings change.
+	const syncProviderDot = (row: Row): void => {
+		const group = nodeMap.get(row.folder);
+		const rowEl = list.querySelector<HTMLElement>(`[data-key="${group?.key ?? row.key}"]`);
 		if (!rowEl) return;
-		const s = pillState(row);
-		let pillEl = rowEl.querySelector<HTMLElement>(".semlink-mt-provider-pill");
-		if (!s) {
-			// 徽标消失（停用/清 Key）：连 div 一起移除，还名称完整宽度
-			pillEl?.remove();
-			return;
-		}
-		if (!pillEl) pillEl = rowEl.createDiv({ cls: "semlink-mt-provider-pill" });
-		pillEl.className = `semlink-mt-provider-pill is-${s}`;
-		pillEl.textContent = "ON";
+		updateProviderDot(rowEl, group ? group.members.some(isProviderOn) : isProviderOn(row));
 	};
 
 	/** 落实目录条目实例（首次配置 Key/开关/加模型时）；模型清单已带。 */
@@ -3469,7 +3454,7 @@ export function renderModelsTab(
 						live.apiKey = key;
 						live.curated = true;
 						void plugin.saveSettings();
-						syncProviderPill(sel);
+						syncProviderDot(sel);
 						renderKeyRow();
 						// 成功提示只在弹窗内反馈（用户拍板"不要显示这个"）——
 						// 配置页状态行保持空（:empty 隐藏）
@@ -3488,7 +3473,7 @@ export function renderModelsTab(
 					// 点击打开供应商的取钥网址
 					const linkBtn = keyLabel.createDiv({
 						cls: "semlink-mt-config-link is-clickable",
-						attr: { "aria-label": t("editorGetKey"), title: t("editorGetKey") },
+						attr: { "aria-label": t("editorGetKey") },
 					});
 					setIcon(linkBtn, "external-link");
 					linkBtn.addEventListener("click", () => window.open(keysUrl));
@@ -3504,7 +3489,7 @@ export function renderModelsTab(
 					const pillActions = pill.createDiv({ cls: "semlink-mt-config-keypill-actions" });
 					const editBtn = pillActions.createDiv({
 						cls: "semlink-mt-config-icon-btn is-clickable",
-						attr: { "aria-label": t("mtKeyEdit"), title: t("mtKeyEdit") },
+						attr: { "aria-label": t("mtKeyEdit") },
 					});
 					setIcon(editBtn, "pencil");
 					editBtn.addEventListener("click", () => openKeyModal());
@@ -3512,7 +3497,7 @@ export function renderModelsTab(
 					// 二次确认防误触）
 					const delBtn = pillActions.createDiv({
 						cls: "semlink-mt-config-icon-btn is-clickable",
-						attr: { "aria-label": t("deleteProvider"), title: t("deleteProvider") },
+						attr: { "aria-label": t("deleteProvider") },
 					});
 					setIcon(delBtn, "trash-2");
 					delBtn.addEventListener("click", () => {
@@ -3533,7 +3518,7 @@ export function renderModelsTab(
 				// 整行钮，居中 key 图标 + 「添加 API 密钥」，点击进配置弹窗
 				const ghost = keyRow.createDiv({
 					cls: "semlink-mt-config-keyghost is-clickable",
-					attr: { "aria-label": t("mtKeyGhost"), title: t("mtKeyGhost") },
+					attr: { "aria-label": t("mtKeyGhost") },
 				});
 				setIcon(ghost.createDiv({ cls: "semlink-mt-config-keyghost-icon" }), "key");
 				ghost.createSpan({ cls: "semlink-mt-config-keyghost-text", text: t("mtKeyGhost") });
@@ -3565,10 +3550,10 @@ export function renderModelsTab(
 			searchRow.toggleClass("has-value", !!searchInput.value);
 		};
 		// 添加模型钮（用户拍板"参考 Cherry 的 +"）：方形描边图标钮，
-		// 只有 + 号——语义靠 aria-label/tooltip 补
+		// 只有 + 号，无障碍名称由 aria-label 提供。
 		const addModelBtn = modelLabelRow.createEl("button", {
 			cls: "semlink-mt-add-model",
-			attr: { "aria-label": t("mtAddModel"), title: t("mtAddModel") },
+			attr: { "aria-label": t("mtAddModel") },
 		});
 		setIcon(addModelBtn, "plus");
 		addModelBtn.addEventListener("click", () => {
@@ -3592,9 +3577,9 @@ export function renderModelsTab(
 		let detachRowsScroll: (() => void) | null = null;
 
 		const updateCount = (): void => {
-			// 计数徽标 + 左栏状态胶囊就地同步（不整页刷新）
+			// Keep the model count and provider status in sync.
 			chip.setText(String(sel.models.length));
-			syncProviderPill(sel);
+			syncProviderDot(sel);
 		};
 
 		const renderRows = (): void => {

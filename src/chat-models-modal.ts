@@ -66,8 +66,8 @@ export class ChatModelsModal extends Modal {
 						})
 				)
 				.addExtraButton((btn) => {
+					btn.extraSettingsEl.setAttr("aria-label", t("chatDeleteModel"));
 					btn.setIcon("trash")
-						.setTooltip(t("chatDeleteModel"))
 						.onClick(async () => {
 							models.splice(mi, 1);
 							await this.plugin.saveSettings();

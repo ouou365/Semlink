@@ -2,7 +2,7 @@
 // Semlink - Settings Tab
 // ========================================
 
-import { App, DropdownComponent, Modal, Notice, PluginSettingTab, Setting, ToggleComponent, moment, setIcon } from "obsidian";
+import { App, DropdownComponent, Modal, Notice, PluginSettingTab, Setting, ToggleComponent, setIcon } from "obsidian";
 import * as QRCode from "qrcode";
 import type SmartVaultPlugin from "../main";
 import type { McpClientServer, SmartVaultSettings } from "./types";
@@ -11,15 +11,18 @@ import { AddFeishuBotModal } from "./feishu-bot-modal";
 import { startFeishuRegister, type FeishuScanHandle } from "./feishu-auth";
 import { EMPTY_MODELS_TAB_STATE, renderModelsTab, type ModelsTabState } from "./settings-models";
 import { LicenseModal, LicenseInfoModal } from "./license-modal";
-import { licenseErrorMessage } from "./license";
 import { LANGUAGES, t } from "./i18n";
 import { ConfirmModal } from "./confirm-modal";
 import { rerenderSettingsTab, showSliderValue } from "./ui-compat";
-import { ShareQrModal } from "./share-modal";
+import { DEFAULT_DOCUMENT_OPTIONS } from "./document-options";
+import { ocrProviders, saveOcrSelection, type OcrSelection } from "./document-ocr-setup";
+import { documentLabel } from "./document-screen";
 import { debugLog } from "./log";
 
-type SettingsTab = "general" | "model" | "mcp" | "embedding" | "share" | "bot";
+type SettingsTab = "general" | "model" | "embedding" | "link" | "bot";
 export type { SettingsTab };
+export type SettingsDetail = "documents" | "usage" | "ocr";
+type EmbeddedSettingsOptions = { tab?: SettingsTab; openFeature?: (feature: SettingsDetail) => void };
 
 /** 折叠体展开后把新增内容滚进可视区：头行刚被点击必然可见，用户看到
  *  「没反应」往往是因为内容全在折叠线以下——只补滚溢出滚动容器底缘的
@@ -49,6 +52,7 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 	private activeTab: SettingsTab = "general";
 	/** 嵌入式设置屏（displayInto 进入）标记：跳过标题/标语/语言下拉块。 */
 	private embeddedHost = false;
+	private embeddedOptions?: EmbeddedSettingsOptions;
 	/** Provider-list state (models management, embedded in the General tab):
 	 *  which provider's editor is expanded / which add card is open. */
 	private modelsState: ModelsTabState = { ...EMPTY_MODELS_TAB_STATE };
@@ -62,11 +66,12 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 	/** 嵌入视图的设置屏（semlink-settings-screen）：把整套设置渲染进给定
 	 *  容器（替代设置弹窗）。可指定起始 tab；返回的 destroy 断开进度
 	 *  订阅等长生命周期资源并清空 DOM。 */
-	displayInto(container: HTMLElement, opts?: { tab?: SettingsTab }): void {
+	displayInto(container: HTMLElement, opts?: EmbeddedSettingsOptions): void {
 		this.containerEl = container;
 		// 嵌入式设置屏（聊天视图内）省略标题/标语块：品牌在屏幕顶部
 		// corners 已有，语言切换挪到右上角图标——这里只剩 tab 栏 + 面板。
 		this.embeddedHost = true;
+		this.embeddedOptions = opts;
 		if (opts?.tab) this.activeTab = opts.tab;
 		this.display(false);
 	}
@@ -194,14 +199,12 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 			case "model":
 				renderModelsTab(this.plugin, panelEl, this.modelsState, () => this.refreshPreservingScroll());
 				break;
-			case "mcp":
-				this.renderMcpTab(panelEl);
-				break;
-			case "share":
-				this.renderShareTab(panelEl);
-				break;
 			case "embedding":
 				this.renderEmbeddingTab(panelEl);
+				break;
+			case "link":
+				this.renderWebSearchTab(panelEl);
+				this.renderMcpSettings(panelEl);
 				break;
 			case "bot":
 				this.renderBotTab(panelEl);
@@ -235,8 +238,7 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 			{ id: "general", icon: "settings-2", label: t("tabGeneral") },
 			{ id: "model", icon: "bot", label: t("tabModel") },
 			{ id: "embedding", icon: "search", label: t("tabEmbedding") },
-			{ id: "mcp", icon: "plug-zap", label: t("tabMcp") },
-			{ id: "share", icon: "share-2", label: t("tabShare") },
+			{ id: "link", icon: "link", label: t("tabLink") },
 			// Bot tab deliberately not listed: the Feishu bot is unpublished
 			// (freemium-design v3.6). renderBotTab stays available for re-enable.
 		];
@@ -276,10 +278,28 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 		}
 	}
 
+	private renderWebSearchTab(panelEl: HTMLElement): void {
+		const heading = panelEl.createDiv({ cls: "semlink-card-title semlink-link-group-heading" });
+		heading.createSpan({ text: t("settingsWebSearch") });
+		const button = heading.createEl("button", {
+			cls: "semlink-btn-ghost semlink-btn-white semlink-link-group-action semlink-link-group-icon-action",
+			attr: { type: "button", "aria-label": t("manageModels") },
+		});
+		setIcon(button, "plus");
+		button.addEventListener("click", () => this.setTab("model"));
+		const card = panelEl.createDiv({ cls: "semlink-card semlink-guide-row-card" });
+		const row = card.createDiv({ cls: "semlink-row" });
+		setIcon(row.createSpan({ cls: "semlink-row-glyph", attr: { "aria-hidden": "true" } }), "globe");
+		const label = row.createDiv({ cls: "semlink-row-label" });
+		label.createDiv({ cls: "semlink-row-title", text: "DeepSeek" });
+		label.createDiv({
+			cls: "semlink-row-desc",
+			text: t(this.plugin.webSearch.available() ? "credentialConfigured" : "credentialMissing"),
+		});
+	}
+
 	/** 通用页的上手清单：对话模型 / 嵌入模型 / 首次问答 / 解锁，四项状态
 	 *  均由实时设置与历史推导（无需用户手动打勾）；每项带直达动作。 */
-	/** 通用详情页：偏好（语言）→ 上手 → 许可/激活收尾（用户拍板"激活
-	 *  放在快速上手下面"）；语言与上手行带前导图标。 */
 	private renderGeneralTab(panelEl: HTMLElement): void {
 		// 组标题 Preferences / Quick start 已去掉（用户拍板"这两个可以
 		// 去掉"）——卡自明，无需组头。
@@ -303,26 +323,170 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 			openGuideHub();
 		});
 		guideRow.addEventListener("click", openGuideHub);
-		this.renderLicenseSection(panelEl);
-		// Citation 行（用户拍板 2026-11-13「简化为 Citation，放 License 后面
-		// 独立一行」）：回答正文 [n] 引用标记的全局显隐，变更即时推送到全部
-		// 已开搜索视图（含 popout）；单条回答的 [n] 按钮仍是会话内临时翻转。
-		const citeCard = panelEl.createDiv({ cls: "semlink-card semlink-guide-row-card" });
-		const citeRow = citeCard.createDiv({ cls: "semlink-row" });
-		const citeGlyph = citeRow.createSpan({ cls: "semlink-row-glyph" });
-		setIcon(citeGlyph, "quote");
-		citeRow.createDiv({ cls: "semlink-row-label" }).createSpan({
-			cls: "semlink-row-title",
-			text: t("citeMarkersRow"),
-		});
-		const citeCtl = citeRow.createDiv({ cls: "semlink-row-control" });
-		new ToggleComponent(citeCtl)
-			.setValue(this.plugin.settings.showCiteMarkers)
-			.onChange(async (v) => {
-				this.plugin.settings.showCiteMarkers = v;
-				await this.plugin.saveSettings();
-				this.plugin.applyCiteMarkersToViews(v);
+		this.renderModelPreferences(panelEl);
+		this.renderAdvancedFeatures(panelEl);
+	}
+
+	private renderAdvancedFeatures(panelEl: HTMLElement): void {
+		const advanced = panelEl.createEl("section");
+		advanced.createEl("h3", { cls: "semlink-card-title", text: t("settingsAdvancedFeatures") });
+		const card = advanced.createDiv({ cls: "semlink-card semlink-guide-row-card semlink-advanced-features" });
+		this.renderLicenseRow(card);
+		const entries = [
+			{ feature: "documents", title: documentLabel(), icon: "file-output" },
+			{ feature: "usage", title: t("usageStatsEntry"), icon: "gauge" },
+		] as const;
+		for (const { feature, title, icon } of entries) {
+			const row = card.createDiv({ cls: "semlink-row" });
+			setIcon(row.createSpan({ cls: "semlink-row-glyph", attr: { "aria-hidden": "true" } }), icon);
+			row.createDiv({ cls: "semlink-row-label" }).createSpan({ cls: "semlink-row-title", text: title });
+			const button = row.createDiv({ cls: "semlink-row-control" }).createEl("button", {
+				cls: "semlink-btn-ghost semlink-btn-white",
+				text: t("guideRowOpen"),
+				attr: { type: "button", "aria-label": title },
 			});
+			button.addEventListener("click", () => this.openSettingsDetail(feature));
+		}
+	}
+
+	private renderModelPreferences(panelEl: HTMLElement): void {
+		const section = panelEl.createEl("section");
+		section.createEl("h3", { cls: "semlink-card-title", text: t("settingsDefaultModels") });
+		const card = section.createDiv({ cls: "semlink-card semlink-guide-row-card semlink-model-preferences" });
+		const addDropdown = (title: string, icon: string) => {
+			const row = card.createDiv({ cls: "semlink-row" });
+			setIcon(row.createSpan({ cls: "semlink-row-glyph", attr: { "aria-hidden": "true" } }), icon);
+			row.createDiv({ cls: "semlink-row-label" }).createDiv({ cls: "semlink-row-title", text: title });
+			return this.createGeneralDropdown(row, title);
+		};
+
+		this.renderChatModelPicker(addDropdown(t("settingsChatModel"), "bot"));
+		this.renderEmbeddingModelPicker(addDropdown(t("ragSemantic"), "database"));
+		this.renderOcrModelPicker(addDropdown(t("settingsOcrModel"), "scan-text"));
+	}
+
+	private createGeneralDropdown(row: HTMLElement, label: string): DropdownComponent {
+		const control = row.createDiv({ cls: "semlink-row-control semlink-general-dropdown" });
+		const dropdown = new DropdownComponent(control);
+		dropdown.selectEl.setAttribute("aria-label", label);
+		const glyph = control.createSpan({ cls: "semlink-general-dropdown-icon", attr: { "aria-hidden": "true" } });
+		setIcon(glyph, "chevrons-up-down");
+		return dropdown;
+	}
+
+	private bindModelPicker(
+		dropdown: DropdownComponent,
+		current: string,
+		select: (key: string) => boolean | Promise<boolean>,
+	): void {
+		dropdown.setValue(current);
+		dropdown.onChange(async key => {
+			dropdown.setDisabled(true);
+			try {
+				if (await select(key)) current = key;
+			} catch (error) {
+				debugLog("[Semlink] Could not save model selection", error);
+				new Notice(t("saveFailed"));
+			} finally {
+				dropdown.setValue(current).setDisabled(false);
+			}
+		});
+	}
+
+	private addModelPickerPlaceholder(dropdown: DropdownComponent): void {
+		dropdown.addOption("", "—");
+		dropdown.selectEl.options[0].disabled = true;
+	}
+
+	private renderChatModelPicker(dropdown: DropdownComponent): void {
+		const client = this.plugin.chatClient;
+		const providers = client.getModelOptions();
+		const active = client.getActiveModel();
+		if (!active) this.addModelPickerPlaceholder(dropdown);
+		for (const provider of providers) {
+			for (const model of provider.models) {
+				dropdown.addOption(`${provider.providerId}/${model.id}`, `${model.id} · ${provider.providerName}`);
+			}
+		}
+		if (!providers.length) dropdown.addOption("manage", t("manageModels"));
+		this.bindModelPicker(dropdown, active ? `${active.provider.id}/${active.model.id}` : "", key => {
+			if (key === "manage") {
+				this.setTab("model");
+				return false;
+			}
+			const separator = key.indexOf("/");
+			return client.setActiveModel(key.slice(0, separator), key.slice(separator + 1));
+		});
+	}
+
+	private renderEmbeddingModelPicker(dropdown: DropdownComponent): void {
+		const settings = this.plugin.settings;
+		const provider = activeEmbeddingProvider(settings);
+		const choices = new Map<string, string>();
+		for (const item of settings.providers) {
+			if (item.disabled || !item.apiBase.trim() || !item.apiKey.trim()) continue;
+			for (const model of item.models) {
+				if (model.kind !== "embedding" || model.enabled !== true) continue;
+				choices.set(`${item.id}::${model.id}`, `${model.id} · ${item.name}`);
+			}
+		}
+		const active = `${provider.id}::${provider.model}`;
+		const current = choices.has(active) ? active : "";
+		if (!current) this.addModelPickerPlaceholder(dropdown);
+		for (const [key, label] of choices) dropdown.addOption(key, label);
+		if (!choices.size) dropdown.addOption("manage", t("manageModels"));
+		this.bindModelPicker(dropdown, current, async key => {
+			if (key === "manage") {
+				this.setTab("model");
+				return false;
+			}
+			await this.plugin.applyEmbeddingModelKey(key);
+			return true;
+		});
+	}
+
+	private renderOcrModelPicker(dropdown: DropdownComponent): void {
+		const settings = this.plugin.settings;
+		const { ocrProvider, ocrModel } = { ...DEFAULT_DOCUMENT_OPTIONS, ...settings.documentConverter };
+		const choices = new Map<string, OcrSelection>();
+		const addModel = (providerId: string, modelId: string, label: string) => {
+			const key = `${providerId}/${modelId}`;
+			choices.set(key, { ocrProvider: providerId, ocrModel: modelId });
+			dropdown.addOption(key, label);
+		};
+		dropdown.addOption("", t("settingsOcrOff"));
+		for (const provider of ocrProviders(settings.providers)) {
+			for (const model of provider.models) {
+				if ((model.kind ?? "chat") === "chat" && model.enabled !== false) {
+					addModel(provider.id, model.id, `${model.id} · ${provider.name}`);
+				}
+			}
+		}
+		const current = ocrProvider && ocrModel ? `${ocrProvider}/${ocrModel}` : "";
+		if (current && !choices.has(current)) {
+			const name = settings.providers.find(item => item.id === ocrProvider)?.name ?? ocrProvider;
+			addModel(ocrProvider, ocrModel, `${ocrModel} · ${name}`);
+		}
+		dropdown.addOption("setup", `${t("ragSetup")}…`);
+		this.bindModelPicker(dropdown, current, async key => {
+			if (key === "setup") {
+				this.openSettingsDetail("ocr");
+				return false;
+			}
+			const selection = key ? choices.get(key) : { ocrProvider: "", ocrModel: "" };
+			if (!selection) return false;
+			await saveOcrSelection(this.plugin, selection);
+			return true;
+		});
+	}
+
+	private openSettingsDetail(detail: SettingsDetail): void {
+		const open = this.embeddedOptions?.openFeature;
+		if (open) open(detail);
+		else {
+			(this.app as unknown as { setting: { close(): void } }).setting.close();
+			void this.plugin.openSettingsDetail(detail);
+		}
 	}
 
 	/** General 偏好组：语言切换。saveSettings 重跑 setLang 刷新语言相关
@@ -338,8 +502,7 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 			cls: "semlink-row-title",
 			text: t("settingsLanguage"),
 		});
-		const ctl = row.createDiv({ cls: "semlink-row-control" });
-		new DropdownComponent(ctl)
+		this.createGeneralDropdown(row, t("settingsLanguage"))
 			.addOptions({
 				auto: t("langAuto"),
 				...Object.fromEntries(LANGUAGES.map((l) => [l.value, l.label])),
@@ -475,134 +638,34 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 			.catch(() => { /* 历史不可用时保持未完成态 */ });
 	}
 
-	/** License section, iOS 分层：营销（白卡，badge/CTA 两处 accent）与
-	 *  功能（中性白卡：密钥激活 / Pro 状态行）同材质同节奏——层次靠
-	 *  信息密度而非配色区分，紫色不再整卡渲染。 */
-	private renderLicenseSection(containerEl: HTMLElement): void {
-		const lm = this.plugin.licenseManager;
-		const pro = lm.isPro();
-
-		if (pro) {
-			// Pro 态（用户拍板）：一行卡片同 Onboard——gem 图标 + License +
-			// 右侧普通样式 About 钮；点击弹激活信息弹窗（状态/方案/设备/
-			// 密钥/停用）。
-			const card = containerEl.createDiv({ cls: "semlink-card semlink-guide-row-card" });
-			const row = card.createDiv({ cls: "semlink-row is-clickable" });
-			const glyph = row.createSpan({ cls: "semlink-row-glyph" });
-			setIcon(glyph, "gem");
-			row.createDiv({ cls: "semlink-row-label" }).createDiv({
-				cls: "semlink-row-title",
-				text: t("licenseRowTitle"),
-			});
-			const openInfo = (): void => {
-				new LicenseInfoModal(this.app, this.plugin, () => rerenderSettingsTab(this)).open();
+	private renderLicenseRow(card: HTMLElement): void {
+		const pro = this.plugin.licenseManager.isPro();
+		const row = card.createDiv({ cls: "semlink-row semlink-license-row is-clickable" });
+		const glyph = row.createSpan({ cls: "semlink-row-glyph", attr: { "aria-hidden": "true" } });
+		setIcon(glyph, "gem");
+		row.createDiv({ cls: "semlink-row-label" }).createDiv({
+			cls: "semlink-row-title",
+			text: t("licenseRowTitle"),
+		});
+		const button = row.createDiv({ cls: "semlink-row-control" }).createEl("button", {
+			cls: "semlink-btn-ghost semlink-btn-white",
+			text: t(pro ? "licenseAbout" : "licenseActivate"),
+			attr: { type: "button" },
+		});
+		const openLicense = (): void => {
+			const refresh = () => {
+				if (this.containerEl.isConnected && this.activeTab === "general") this.refreshPreservingScroll();
 			};
-			const aboutBtn = row.createDiv({ cls: "semlink-row-control" }).createEl("button", {
-				cls: "semlink-btn-ghost semlink-btn-white",
-				text: t("licenseAbout"),
-			});
-			aboutBtn.addEventListener("click", (e) => {
-				e.stopPropagation();
-				openInfo();
-			});
-			row.addEventListener("click", openInfo);
-			return;
-		}
-
-		// ── 自由态：营销卡（白卡材质，与功能卡同一节奏；紫色只留给 badge 与 CTA） ──
-		const card = containerEl.createDiv({ cls: "semlink-license-card" });
-		const head = card.createDiv({ cls: "semlink-license-card-head" });
-		const logo = head.createSpan({ cls: "semlink-license-card-logo" });
-		setIcon(logo, "semlink-logo");
-		head.createSpan({ cls: "semlink-license-card-title", text: "Semlink Pro" });
-		head.createSpan({ cls: "semlink-license-card-badge", text: t("licenseBadge") });
-
-		card.createDiv({ cls: "semlink-license-headline", text: t("licenseCardHeadline") });
-		card.createDiv({ cls: "semlink-license-sub", text: t("licenseCardFreeLine") });
-
-		// 价格行直接落卡内（不再嵌"卡中卡"），CTA 全宽止于卡底。
-		const priceRow = card.createDiv({ cls: "semlink-license-pricerow" });
-		priceRow.createSpan({ cls: "semlink-license-price", text: "$3" });
-		priceRow.createSpan({ cls: "semlink-license-was", text: "$19.9" });
-		priceRow.createSpan({ cls: "semlink-license-lifetime", text: t("licenseCardLifetime") });
-
-		if (!lm.configured) {
-			card.createSpan({ cls: "semlink-license-note", text: t("licenseNotConfigured") });
-		} else {
-			const buyBtn = card.createEl("button", { cls: "semlink-btn-primary semlink-btn-block semlink-license-cta", text: t("licenseCardCta") });
-			buyBtn.addEventListener("click", () => void (async () => {
-				if (buyBtn.dataset.busy === "1") return;
-				buyBtn.dataset.busy = "1";
-				buyBtn.addClass("is-busy");
-				try {
-					window.open(await lm.openCheckout(), "_blank");
-				} catch {
-					new Notice(t("upgradeCheckoutUnavailable"));
-				} finally {
-					buyBtn.dataset.busy = "";
-					buyBtn.removeClass("is-busy");
-				}
-			})());
-		}
-
-		// ── 密钥激活：中性设置卡（未配置许可时不渲染——激活必失败） ──
-		if (!lm.configured) return;
-		// 激活块收进营销卡（用户拍板"把这两个放在一个卡片"）：卡内下半段，
-		// 顶部 hairline 分隔、左右贴卡缘（负 margin 抵消卡内衬）*/
-		const keycard = card.createDiv({ cls: "semlink-license-keycard semlink-license-keycard-inset" });
-		keycard.createDiv({ cls: "semlink-license-keylabel", text: t("licenseKeyLabel") });
-		const keyRow = keycard.createDiv({ cls: "semlink-license-keyrow" });
-		const input = keyRow.createEl("input", {
-			cls: "semlink-license-keyinput",
-			attr: { type: "text", placeholder: t("licenseKeyPlaceholder"), spellcheck: "false", autocomplete: "off" },
-		});
-		const apply = keyRow.createEl("button", { cls: "semlink-btn-ghost semlink-btn-white semlink-license-apply", text: t("licenseActivate") });
-		const keyError = keycard.createDiv({ cls: "semlink-license-keyerror" });
-		keyError.setAttr("role", "alert");
-		const clearError = (): void => {
-			keycard.removeClass("has-error");
-			input.removeClass("is-error");
-			keyError.setText("");
+			const modal = pro
+				? new LicenseInfoModal(this.app, this.plugin, refresh)
+				: new LicenseModal(this.app, this.plugin, refresh);
+			modal.open();
 		};
-		// 输入即宽恕：非空恢复按钮，清既有错误；空值置灰（不批评）。
-		input.addEventListener("input", () => {
-			const has = input.value.trim().length > 0;
-			if (has) apply.removeAttribute("disabled");
-			else apply.setAttr("disabled", "true");
-			clearError();
+		button.addEventListener("click", event => {
+			event.stopPropagation();
+			openLicense();
 		});
-		apply.setAttr("disabled", "true");
-		const activate = () => void (async () => {
-			const key = input.value.trim();
-			if (!key || apply.dataset.busy === "1") return;
-			apply.dataset.busy = "1";
-			apply.setAttr("disabled", "true");
-			input.setAttr("disabled", "true");
-			apply.addClass("is-busy");
-			try {
-				await lm.activate(key);
-				new Notice(t("licenseActivated"));
-				rerenderSettingsTab(this);
-			} catch (e) {
-				// 行内错误：紧邻输入框（role=alert 即时播报），不再发 Notice。
-				keycard.addClass("has-error");
-				input.addClass("is-error");
-				keyError.setText(licenseErrorMessage(e));
-			} finally {
-				apply.dataset.busy = "";
-				apply.removeClass("is-busy");
-				apply.removeAttribute("disabled");
-				input.removeAttribute("disabled");
-				if (!input.value.trim()) apply.setAttr("disabled", "true");
-			}
-		})();
-		apply.addEventListener("click", activate);
-		input.addEventListener("keydown", (e) => {
-			if (e.key === "Enter") {
-				e.preventDefault();
-				activate();
-			}
-		});
+		row.addEventListener("click", openLicense);
 	}
 
 	// ══════════════════════════════════════
@@ -960,14 +1023,7 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 		};
 	}
 
-	private renderEmbeddingTab(containerEl: HTMLElement): void {
-		// reindex 按钮引用前传给状态组的进度订阅（状态组先渲染，维护组后创建）
-		const reindexRef: { btn?: HTMLButtonElement; apply?: () => void } = {};
-		this.renderIndexCard(containerEl, reindexRef);
-
-		// ── 组「配置」：嵌入模型 + 排除路径（组标题已去，用户拍板） ──
-		const configCard = containerEl.createDiv({ cls: "semlink-card semlink-rag-card" });
-
+	private embeddingModelSummary(): string | undefined {
 		// 配置了 Key 且带有嵌入模型的供应商 → 当前生效的模型/供应商
 		const embeddingProviders = this.plugin.settings.providers.filter(
 			(p) => !!p.apiKey.trim() && p.models.some((m) => (m.kind ?? "chat") === "embedding"),
@@ -980,14 +1036,29 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 			(m) => (m.kind ?? "chat") === "embedding" && m.id === keyMid,
 		);
 
+		if (configuredProvider && configuredModel) return `${configuredModel.id} · ${configuredProvider.name}`;
+		return undefined;
+	}
+
+	private openEmbeddingSetup(): void {
+		(this.app as unknown as { setting: { close(): void } }).setting.close();
+		void this.plugin.openSetupGuide("embed");
+	}
+
+	private renderEmbeddingTab(containerEl: HTMLElement): void {
+		// reindex 按钮引用前传给状态组的进度订阅（状态组先渲染，维护组后创建）
+		const reindexRef: { btn?: HTMLButtonElement; apply?: () => void } = {};
+		this.renderIndexCard(containerEl, reindexRef);
+
+		// ── 组「配置」：嵌入模型 + 排除路径（组标题已去，用户拍板） ──
+		const configCard = containerEl.createDiv({ cls: "semlink-card semlink-rag-card" });
+
 		const modelRow = configCard.createDiv({ cls: "semlink-row" });
 		const modelLabel = modelRow.createDiv({ cls: "semlink-row-label" });
 		modelLabel.createDiv({ cls: "semlink-row-title", text: t("ragSemantic") });
 		modelLabel.createDiv({
 			cls: "semlink-row-desc",
-			text: configuredProvider && configuredModel
-				? `${configuredModel.id} · ${configuredProvider.name}`
-				: t("ragSemanticHint"),
+			text: this.embeddingModelSummary() ?? t("ragSemanticHint"),
 		});
 		const modelBtn = modelRow.createDiv({ cls: "semlink-row-control" }).createEl("button", {
 			// 白色普通钮（用户拍板）：不再按配置态切换 primary/secondary
@@ -996,12 +1067,7 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 			// 相邻排除路径行的按钮同键（ragSetup）。
 			text: t("ragSetup"),
 		});
-		modelBtn.addEventListener("click", () => {
-			// 关闭设置页，打开侧边栏的向量检索配置引导
-			// （选嵌入供应商、嵌入模型，然后是咖啡杯嵌入进度）。
-			(this.app as unknown as { setting: { close(): void } }).setting.close();
-			void this.plugin.openSetupGuide("embed");
-		});
+		modelBtn.addEventListener("click", () => this.openEmbeddingSetup());
 
 		const excludeRow = configCard.createDiv({ cls: "semlink-row" });
 		const excludeLabel = excludeRow.createDiv({ cls: "semlink-row-label" });
@@ -1114,15 +1180,16 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 	}
 
 	// ══════════════════════════════════════
-	// Tab: MCP — single semlink server card with a run toggle
+	// MCP settings in the Link tab
 	// ══════════════════════════════════════
-	private renderMcpTab(containerEl: HTMLElement): void {
+	private renderMcpSettings(containerEl: HTMLElement): void {
 		const running = !!this.plugin.mcpServer;
 		const lastError = this.plugin.mcpLastError;
 		// 三态：运行中（绿呼吸）/ 已停止（灰）/ 连接失败（红）。失败 =
 		// 设置里仍启用、服务未在跑、且留有最近一次启动错误。
 		const errored = !running && this.plugin.settings.mcpEnabled === true && !!lastError;
 		const mcpUrl = `http://127.0.0.1:${this.plugin.settings.mcpPort}/mcp`;
+		const debugUrl = `http://127.0.0.1:${this.plugin.debugMcpServer?.port ?? this.plugin.settings.debugMcpPort ?? 3002}/mcp`;
 		const clientServers = this.plugin.settings.mcpClientServers ?? [];
 
 		// 键盘可达：role=button 的行支持 Enter/Space 触发。
@@ -1136,9 +1203,38 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 		};
 
 
-		// ── 组「内置服务」：semlink 一张卡四行 ──
-		containerEl.createDiv({ cls: "semlink-card-title", text: t("mcpGroupBuiltIn") });
-		const card = containerEl.createDiv({ cls: "semlink-card semlink-mcp-card" });
+		// ── 组「内置服务」：semlink 与 semlink-debug 共用一张卡 ──
+		const heading = containerEl.createDiv({ cls: "semlink-card-title semlink-link-group-heading" });
+		heading.createSpan({ text: t("mcpGroupBuiltIn") });
+		const addButton = heading.createEl("button", {
+			cls: "semlink-btn-ghost semlink-btn-white semlink-link-group-action semlink-link-group-icon-action",
+			attr: { type: "button", "aria-label": t("mcpAddServer") },
+		});
+		setIcon(addButton, "plus");
+		addButton.addEventListener("click", () => new McpServerConfigModal(
+			this.app, this.plugin, null, () => rerenderSettingsTab(this),
+		).open());
+		const card = containerEl.createDiv({ cls: "semlink-card semlink-mcp-card semlink-mcp-built-in-card" });
+		const addServerControls = (row: HTMLElement, name: "semlink" | "semlink-debug", url: string, apiKey?: string): HTMLElement => {
+			const controls = row.createDiv({ cls: "semlink-row-control semlink-mcp-control" });
+			const share = controls.createEl("button", {
+				cls: "semlink-mcp-share-btn clickable-icon",
+				attr: { type: "button", "aria-label": `${t("mcpRowShare")} ${name}` },
+			});
+			setIcon(share, "share-2");
+			share.addEventListener("click", () => new McpShareModal(this.app, name, url, apiKey).open());
+			const configure = controls.createEl("button", {
+				cls: "semlink-mcp-share-btn semlink-mcp-settings-btn clickable-icon",
+				attr: { type: "button", "aria-label": `${t("configure")} ${name}` },
+			});
+			setIcon(configure, "settings");
+			configure.addEventListener("click", () => new BuiltInMcpConfigModal(
+				this.app, this.plugin, name, () => {
+					if (this.containerEl.isConnected && this.activeTab === "link") rerenderSettingsTab(this);
+				},
+			).open());
+			return controls;
+		};
 
 		// 1) 主行：图标槽（accent 淡染底）+ 右下角状态点 + 名称 + 状态 pill
 		//    + desc（失败时展示 mcpLastError 原因）+ 启停开关。
@@ -1161,20 +1257,7 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 			cls: "semlink-row-desc semlink-mcp-url",
 			text: errored && lastError ? lastError : mcpUrl,
 		});
-		// 控制区：分享钮（用户拍板"增加分享按钮"——原 Connect a client 行
-		// 的内容收进这里，打开 McpShareModal 复制 Claude/ZCode 接入配置）
-		// + 启停开关
-		const mainControl = mainRow.createDiv({ cls: "semlink-row-control semlink-mcp-control" });
-		const shareBtn = mainControl.createEl("button", {
-			cls: "semlink-mcp-share-btn clickable-icon",
-			attr: { "aria-label": t("mcpRowShare"), title: t("mcpRowShare") },
-		});
-		setIcon(shareBtn, "share-2");
-		shareBtn.addEventListener("click", (e) => {
-			e.stopPropagation();
-			new McpShareModal(this.app, this.plugin).open();
-		});
-		new ToggleComponent(mainControl)
+		new ToggleComponent(addServerControls(mainRow, "semlink", mcpUrl, this.plugin.settings.mcpApiKey))
 			.setValue(running)
 			.onChange(async (v) => {
 				// 开关状态持久化：重启 Obsidian 后保持用户选择
@@ -1185,27 +1268,38 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 				rerenderSettingsTab(this);
 			});
 
-		// ── 组「外部服务」：可增删改的管理层（点行进配置弹窗） ──
-		// 分组恒渲染：此前空态整组消失，配置弹窗的"新建"分支永不可达
-		// （评审 P0 功能断链）——空态给一行 "Add server" 直达弹窗。
-		containerEl.createDiv({ cls: "semlink-card-title", text: t("mcpGroupExternal") });
-		{
+		const debugRunning = !!this.plugin.debugMcpServer;
+		const dRow = card.createDiv({ cls: "semlink-row semlink-mcp-row-main" });
+		// 图标/结构完全对齐内置 semlink 卡（用户拍板"semlink-debug 的样式
+		// 也修复回来"）：accent 淡染底（去 is-neutral）+ 名称/pill + desc
+		// 即地址（去掉 ask·reload 尾巴，窄栏不再折行）
+		const dIcon = dRow.createDiv({ cls: `semlink-mcp-icon ${debugRunning ? "is-running" : "is-stopped"}` });
+		setIcon(dIcon.createSpan({ cls: "semlink-mcp-icon-img" }), "bug");
+		dIcon.createSpan({ cls: "semlink-mcp-dot" });
+		const dLabel = dRow.createDiv({ cls: "semlink-row-label" });
+		const dNameLine = dLabel.createDiv({ cls: "semlink-mcp-name-line" });
+		dNameLine.createSpan({ cls: "semlink-row-title semlink-mcp-name", text: "semlink-debug" });
+		dNameLine.createSpan({
+			cls: `semlink-mcp-pill ${debugRunning ? "is-running" : "is-stopped"}`,
+			text: debugRunning ? t("mcpRunning") : t("mcpStopped"),
+		});
+		dLabel.createDiv({
+			cls: "semlink-row-desc semlink-mcp-url",
+			text: debugUrl,
+		});
+		new ToggleComponent(addServerControls(dRow, "semlink-debug", debugUrl))
+			.setValue(this.plugin.settings.debugMcpEnabled === true)
+			.onChange(async (v) => {
+				this.plugin.settings.debugMcpEnabled = v;
+				await this.plugin.saveSettings();
+				if (v) await this.plugin.startDebugMcpServer();
+				else await this.plugin.stopDebugMcpServer();
+				rerenderSettingsTab(this);
+			});
+
+		// 外部服务与内置服务共用 MCP Server 标题。
+		if (clientServers.length) {
 			const extCard = containerEl.createDiv({ cls: "semlink-card semlink-mcp-card" });
-			if (clientServers.length === 0) {
-				const addRow = extCard.createDiv({
-					cls: "semlink-row is-clickable semlink-mcp-ext-row",
-					attr: { role: "button", tabindex: "0" },
-				});
-				const addIcon = addRow.createDiv({ cls: "semlink-mcp-icon is-neutral" });
-				setIcon(addIcon.createSpan({ cls: "semlink-mcp-icon-img" }), "plus");
-				addRow.createDiv({ cls: "semlink-row-label" }).createSpan({
-					cls: "semlink-row-title",
-					text: t("mcpAddServer"),
-				});
-				const openAdd = (): void => new McpServerConfigModal(this.app, this.plugin, null, () => rerenderSettingsTab(this)).open();
-				addRow.addEventListener("click", openAdd);
-				press(addRow, openAdd);
-			}
 			for (const s of clientServers) {
 				const row = extCard.createDiv({
 					cls: "semlink-row is-clickable semlink-mcp-ext-row",
@@ -1243,158 +1337,8 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 				press(row, openExt);
 			}
 		}
-
-		// ── 调试折叠：semlink-debug 服务器（ask 单工具，问答端到端测试）。
-		//    默认关闭（严格 opt-in）——只面向开发者，不占普通用户视线。
-		//    交互同 RAG 高级折叠：chevron setIcon 一次，开合用 CSS 旋转。 ──
-		const debugHead = containerEl.createEl("button", {
-			cls: "semlink-collapse-head semlink-mcp-debug-head",
-			attr: { type: "button", "aria-expanded": "false" },
-		});
-		setIcon(debugHead.createSpan({ cls: "semlink-collapse-chevron" }), "chevron-right");
-		const debugLabels = debugHead.createDiv({ cls: "semlink-collapse-labels" });
-		// 只留标题（用户拍板"developer tool"，desc 去掉）
-		debugLabels.createSpan({ cls: "semlink-collapse-label", text: t("mcpDebugGroup") });
-		const debugBody = containerEl.createDiv({ cls: "semlink-collapse-body semlink-hidden" });
-		debugHead.addEventListener("click", () => {
-			const open = !debugBody.hasClass("semlink-hidden");
-			debugBody.toggleClass("semlink-hidden", open);
-			debugHead.toggleClass("is-open", !open);
-			debugHead.setAttr("aria-expanded", String(!open));
-			if (!open) {
-				debugBody.addClass("semlink-anim");
-				debugBody.addEventListener("animationend", () => debugBody.removeClass("semlink-anim"), { once: true });
-				revealCollapsedBody(debugHead, debugBody);
-			}
-		});
-
-		const debugRunning = !!this.plugin.debugMcpServer;
-		const debugCard = debugBody.createDiv({ cls: "semlink-card semlink-mcp-card" });
-		const dRow = debugCard.createDiv({ cls: "semlink-row semlink-mcp-row-main" });
-		// 图标/结构完全对齐内置 semlink 卡（用户拍板"semlink-debug 的样式
-		// 也修复回来"）：accent 淡染底（去 is-neutral）+ 名称/pill + desc
-		// 即地址（去掉 ask·reload 尾巴，窄栏不再折行）
-		const dIcon = dRow.createDiv({ cls: `semlink-mcp-icon ${debugRunning ? "is-running" : "is-stopped"}` });
-		setIcon(dIcon.createSpan({ cls: "semlink-mcp-icon-img" }), "bug");
-		dIcon.createSpan({ cls: "semlink-mcp-dot" });
-		const dLabel = dRow.createDiv({ cls: "semlink-row-label" });
-		const dNameLine = dLabel.createDiv({ cls: "semlink-mcp-name-line" });
-		dNameLine.createSpan({ cls: "semlink-row-title semlink-mcp-name", text: "semlink-debug" });
-		dNameLine.createSpan({
-			cls: `semlink-mcp-pill ${debugRunning ? "is-running" : "is-stopped"}`,
-			text: debugRunning ? t("mcpRunning") : t("mcpStopped"),
-		});
-		dLabel.createDiv({
-			cls: "semlink-row-desc semlink-mcp-url",
-			text: `http://127.0.0.1:${this.plugin.settings.debugMcpPort ?? 3002}/mcp`,
-		});
-		new ToggleComponent(dRow.createDiv({ cls: "semlink-row-control" }))
-			.setValue(this.plugin.settings.debugMcpEnabled === true)
-			.onChange(async (v) => {
-				this.plugin.settings.debugMcpEnabled = v;
-				await this.plugin.saveSettings();
-				if (v) await this.plugin.startDebugMcpServer();
-				else await this.plugin.stopDebugMcpServer();
-				rerenderSettingsTab(this);
-			});
 	}
 
-	// ══════════════════════════════════════
-	// Tab: Share — 局域网共享管理
-	// ══════════════════════════════════════
-	/** Tab: Share — 已共享条目列表：标题 + 相对时间 + URL（悬停全显），
-	 *  行尾复制/删除；点行进「分享详情」（二维码 + 全显地址 + 停止共享）。 */
-	private renderShareTab(containerEl: HTMLElement): void {
-		const server = this.plugin.shareServer;
-		// 按共享时间倒序（最新的在最上面）。
-		const shares = [...server.listShares()].sort((a, b) => b.sharedAt - a.sharedAt);
-		// moment 的 obsidian 重导出在类型层为 any（仓库未装 moment 类型包）——
-		// 收窄到本处用到的两个方法。纯类型层修复，运行时是同一实例。
-		const fmtMoment = moment as unknown as (t: number) => { format(fmt: string): string; fromNow(): string };
-
-		if (shares.length === 0) {
-			// 空状态（契约 §3.6）：图标 + 一句话，纵向居中于卡内。
-			const empty = containerEl.createDiv({ cls: "semlink-card semlink-share-empty" });
-			const icon = empty.createDiv({ cls: "semlink-share-empty-icon" });
-			setIcon(icon, "share-2");
-			empty.createDiv({ cls: "semlink-share-empty-text", text: t("shareEmpty") });
-			return;
-		}
-
-		containerEl.createDiv({
-			cls: "semlink-card-title",
-			text: t("shareGroupTitle"),
-		});
-		const list = containerEl.createDiv({ cls: "semlink-card semlink-share-list" });
-		void (async () => {
-			const sessions = await this.plugin.historyStore.load();
-			const titleOf = (sessionId: string): string => {
-				// Note shares (`note:<path>` keys) title by the note's file name.
-				if (sessionId.startsWith("note:")) {
-					const p = sessionId.slice("note:".length);
-					const f = this.plugin.app.vault.getAbstractFileByPath(p);
-					return f ? f.name : p.split("/").pop() || p;
-				}
-				const st = sessions.find((x) => x.id === sessionId);
-				return st?.title || st?.messages.find((m) => m.role === "user")?.content || t("shareUntitled");
-			};
-			list.empty();
-			for (const entry of shares) {
-				const title = titleOf(entry.sessionId);
-				const url = server.urls(entry.token)[0];
-				const item = list.createDiv({
-					cls: "semlink-row is-clickable semlink-share-row",
-					attr: { role: "button", tabindex: "0" },
-				});
-
-				// Revoke + drop the row; both the trash button and the detail
-				// dialog's "Stop sharing" go through here. The list re-renders
-				// to the empty card once the last row is gone.
-				const removeRow = (): void => {
-					server.revokeToken(entry.token);
-					item.remove();
-					if (list.children.length === 0) rerenderSettingsTab(this);
-				};
-				const openDetail = (): void => {
-					// 与聊天分享按钮同一个详情弹窗：二维码 + 复制 + 浏览器打开
-					// + 停止共享（那里的停止会同步移除本行）。
-					new ShareQrModal(this.app, {
-						url,
-						name: title,
-						onRevoke: removeRow,
-					}).open();
-				};
-				item.addEventListener("click", openDetail);
-				item.addEventListener("keydown", (e) => {
-					if (e.key === "Enter" || e.key === " ") {
-						e.preventDefault();
-						openDetail();
-					}
-				});
-
-				// 图标槽 28px：笔记共享 = file-text，对话共享 = message-square
-				// （用户拍板"图标改成对话图标"——原 share-2 网络图标语义含混）
-				const icon = item.createSpan({ cls: "semlink-share-icon" });
-				setIcon(icon, entry.sessionId.startsWith("note:") ? "file-text" : "message-square");
-
-				// main 列：标题 + 时间（用户拍板"日期移到链接的位置"：次行不再
-				// 显示 URL，改显相对时间/日期）
-				const main = item.createDiv({ cls: "semlink-share-main" });
-				const line1 = main.createDiv({ cls: "semlink-share-line1" });
-				line1.createSpan({ cls: "semlink-share-title", text: title });
-				main.createSpan({
-					cls: "semlink-share-url",
-					text: Date.now() - entry.sharedAt > 30 * 24 * 60 * 60 * 1000
-						? fmtMoment(entry.sharedAt).format("YYYY-MM-DD")
-						: fmtMoment(entry.sharedAt).fromNow(),
-				});
-
-				// 行尾不再放按钮（用户拍板"去掉这个图标"）：行尾转发钮与整行
-				// 点击打开的是同一个详情弹窗（二维码/URL 复制/浏览器打开/停止
-				// 共享），纯冗余——删掉后行点击即达，键盘路径不变。
-			}
-		})();
-	}
 	private renderBotTab(containerEl: HTMLElement): void {
 		new Setting(containerEl).setName(t("botSection")).setHeading();
 
@@ -1443,7 +1387,8 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 						})
 				)
 				.addExtraButton((btn) => {
-					btn.setIcon("trash").setTooltip(t("botDelete")).onClick(async () => {
+					btn.extraSettingsEl.setAttr("aria-label", t("botDelete"));
+					btn.setIcon("trash").onClick(async () => {
 						bots.splice(i, 1);
 						await this.plugin.saveSettings();
 						rerenderSettingsTab(this);
@@ -1538,8 +1483,9 @@ class McpServerConfigModal extends Modal {
 
 		// ── 行内校验基建：字段包（label + input + 错误行）；blur 展示校验、
 		//    input 即时宽恕/复查；保存时聚焦第一个错误字段，不提交。 ──
-		const makeField = (host: HTMLElement, label: string): { field: HTMLElement } => {
+		const makeField = (host: HTMLElement, label: string, fullWidth = false): { field: HTMLElement } => {
 			const field = host.createDiv({ cls: "semlink-mcp-field" });
+			field.toggleClass("semlink-mcp-field-full", fullWidth);
 			field.createDiv({ cls: "semlink-editor-field-label", text: label });
 			return { field };
 		};
@@ -1562,13 +1508,15 @@ class McpServerConfigModal extends Modal {
 		// ── Form / JSON 切换（分段控件居左，同内置服务配置弹窗） ──
 		const segRow = contentEl.createDiv({ cls: "semlink-mcp-edit-segrow" });
 		const seg = segRow.createDiv({ cls: "semlink-mcp-edit-seg" });
-		const formBtn = seg.createEl("button", { cls: "is-active", text: "Form" });
-		const jsonBtn = seg.createEl("button", { text: "JSON" });
-		const formView = contentEl.createDiv({ cls: "semlink-mcp-edit-form" });
-		const jsonView = contentEl.createDiv({ cls: "semlink-mcp-edit-json semlink-hidden" });
+		const formBtn = seg.createEl("button", { cls: "is-active", text: "Form", attr: { type: "button", "aria-pressed": "true" } });
+		const jsonBtn = seg.createEl("button", { text: "JSON", attr: { type: "button", "aria-pressed": "false" } });
+		const panels = contentEl.createDiv({ cls: "semlink-mcp-edit-panels" });
+		const formView = panels.createDiv({ cls: "semlink-mcp-edit-form" });
+		const connectionFields = formView.createDiv({ cls: "semlink-mcp-connection-fields" });
+		const jsonView = panels.createDiv({ cls: "semlink-mcp-edit-json", attr: { inert: "" } });
 
-		// ── Form：Name / Type / Timeout / Protocol / URL|Command+Args / Headers ──
-		const nameFieldInfo = makeField(formView, t("mcpServerName"));
+		// ── Form: connection fields first, then advanced options ──
+		const nameFieldInfo = makeField(connectionFields, t("mcpServerName"));
 		const nameInput = nameFieldInfo.field.createEl("input", {
 			cls: "semlink-editor-input",
 			attr: { type: "text", placeholder: "my-mcp-server", spellcheck: "false" },
@@ -1578,14 +1526,22 @@ class McpServerConfigModal extends Modal {
 		const nameMsg = (): string => (nameInput.value.trim() ? "" : t("mcpNameRequired"));
 		bindLive(nameInput, setNameError, nameMsg);
 
-		const typeFieldInfo = makeField(formView, t("mcpServerType"));
+		const typeFieldInfo = makeField(connectionFields, t("mcpServerType"));
 		const typeSel = typeFieldInfo.field.createEl("select", { cls: "semlink-editor-select" });
 		for (const [value, label] of [["http", "HTTP"], ["sse", "SSE"], ["stdio", "stdio"]] as const) {
 			typeSel.createEl("option", { value, text: label });
 		}
 		typeSel.value = this.server?.type ?? "http";
 
-		const timeoutFieldInfo = makeField(formView, t("mcpTimeoutMs"));
+		const advanced = formView.createEl("details", { cls: "semlink-mcp-advanced" });
+		const summary = advanced.createEl("summary", { cls: "semlink-collapse-head" });
+		setIcon(summary.createSpan({ cls: "semlink-collapse-chevron", attr: { "aria-hidden": "true" } }), "chevron-right");
+		const advancedLabel = summary.createSpan({ cls: "semlink-collapse-label", text: t("editorAdvancedShow") });
+		advanced.addEventListener("toggle", () => {
+			advancedLabel.setText(t(advanced.open ? "editorAdvancedHide" : "editorAdvancedShow"));
+		});
+		const advancedFields = advanced.createDiv({ cls: "semlink-mcp-advanced-fields" });
+		const timeoutFieldInfo = makeField(advancedFields, t("mcpTimeoutMs"));
 		const timeoutInput = timeoutFieldInfo.field.createEl("input", {
 			cls: "semlink-editor-input",
 			attr: { type: "text", placeholder: "30000", spellcheck: "false", inputmode: "numeric" },
@@ -1600,7 +1556,7 @@ class McpServerConfigModal extends Modal {
 		};
 		bindLive(timeoutInput, setTimeoutError, timeoutMsg);
 
-		const protoFieldInfo = makeField(formView, t("mcpProtocolVersion"));
+		const protoFieldInfo = makeField(advancedFields, t("mcpProtocolVersion"));
 		const protoSel = protoFieldInfo.field.createEl("select", { cls: "semlink-editor-select" });
 		for (const [value, label] of [
 			["", t("mcpProtocolAuto")],
@@ -1611,9 +1567,8 @@ class McpServerConfigModal extends Modal {
 			protoSel.createEl("option", { value, text: label });
 		}
 		protoSel.value = this.server?.protocolVersion ?? "";
-		protoFieldInfo.field.createDiv({ cls: "semlink-mcp-edit-desc", text: t("mcpProtocolHint") });
 
-		const urlFieldInfo = makeField(formView, t("mcpServerUrl"));
+		const urlFieldInfo = makeField(connectionFields, t("mcpServerUrl"), true);
 		const urlInput = urlFieldInfo.field.createEl("input", {
 			cls: "semlink-editor-input",
 			attr: { type: "text", placeholder: "https://mcp.example.com/mcp", spellcheck: "false" },
@@ -1626,16 +1581,83 @@ class McpServerConfigModal extends Modal {
 		};
 		bindLive(urlInput, setUrlError, urlMsg);
 
-		const headersFieldInfo = makeField(formView, `${t("mcpServerHeaders")} (JSON)`);
-		const headersInput = headersFieldInfo.field.createEl("textarea", {
-			cls: "semlink-editor-input semlink-monospace",
+		const headersField = connectionFields.createDiv({ cls: "semlink-mcp-field semlink-mcp-field-full" });
+		const headersHeading = headersField.createDiv({ cls: "semlink-mcp-headers-heading" });
+		headersHeading.createSpan({ cls: "semlink-editor-field-label", text: t("mcpServerHeaders") });
+		const addHeader = headersHeading.createEl("button", {
+			cls: "semlink-mcp-header-button clickable-icon",
+			attr: { type: "button", "aria-label": t("mcpHeaderAdd") },
 		});
-		headersInput.rows = 4;
-		headersInput.placeholder = "{" + "\n" + '  "Authorization": "Bearer your-token"' + "\n" + "}";
-		const serverHeaders = this.server?.headers ?? {};
-		headersInput.value = Object.keys(serverHeaders).length > 0 ? JSON.stringify(serverHeaders, null, 2) : "";
+		setIcon(addHeader, "plus");
+		const headerList = headersField.createDiv({ cls: "semlink-mcp-header-list" });
+		const setHeadersError = attachError(headersField);
+		const headerInputs = new Map<HTMLElement, { name: HTMLInputElement; value: HTMLInputElement }>();
+		const addHeaderRow = (nameText = "", valueText = ""): HTMLInputElement => {
+			const row = headerList.createDiv({ cls: "semlink-mcp-header-row" });
+			const input = (label: string, value: string): HTMLInputElement => {
+				const field = row.createEl("input", {
+					cls: "semlink-editor-input semlink-monospace",
+					attr: { type: "text", placeholder: label, "aria-label": label, spellcheck: "false", autocomplete: "off" },
+				});
+				field.value = value;
+				return field;
+			};
+			const name = input(t("mcpHeaderName"), nameText);
+			const value = input(t("mcpHeaderValue"), valueText);
+			headerInputs.set(row, { name, value });
+			const remove = row.createEl("button", {
+				cls: "semlink-mcp-header-button clickable-icon",
+				attr: { type: "button", "aria-label": t("remove") },
+			});
+			setIcon(remove, "x");
+			remove.addEventListener("click", () => {
+				headerInputs.delete(row);
+				row.remove();
+				setHeadersError("");
+				addHeader.focus({ preventScroll: true });
+			});
+			return name;
+		};
+		const setHeaderRows = (entries: Array<[string, string]>): void => {
+			headerList.empty();
+			headerInputs.clear();
+			if (entries.length) entries.forEach(([name, value]) => addHeaderRow(name, value));
+			else addHeaderRow();
+		};
+		setHeaderRows(Object.entries(this.server?.headers ?? {}));
+		addHeader.addEventListener("click", () => {
+			const name = addHeaderRow();
+			headerList.scrollTop = headerList.scrollHeight;
+			name.focus({ preventScroll: true });
+		});
+		headerList.addEventListener("input", () => setHeadersError(""));
 
-		const cmdFieldInfo = makeField(formView, t("mcpServerCommand"));
+		const readHeaders = (): Record<string, string> => Object.fromEntries(
+			Array.from(headerInputs.values(), ({ name, value }) => [name.value.trim(), value.value] as const)
+				.filter(([name]) => name !== ""),
+		);
+		const invalidHeader = (): HTMLInputElement | null => {
+			setHeadersError("");
+			if (typeSel.value === "stdio") return null;
+			const seen = new Set<string>();
+			for (const { name, value } of headerInputs.values()) {
+				const key = name.value.trim();
+				if (!key && !value.value) continue;
+				const normalized = key.toLowerCase();
+				if (!/^[!#$%&'*+.^_\x60|~0-9A-Za-z-]+$/.test(key)) {
+					setHeadersError(t("mcpHeaderInvalidName"));
+					return name;
+				}
+				if (seen.has(normalized)) {
+					setHeadersError(t("mcpHeaderDuplicate"));
+					return name;
+				}
+				seen.add(normalized);
+			}
+			return null;
+		};
+
+		const cmdFieldInfo = makeField(connectionFields, t("mcpServerCommand"), true);
 		const cmdInput = cmdFieldInfo.field.createEl("input", {
 			cls: "semlink-editor-input",
 			attr: { type: "text", placeholder: "npx -y @some/mcp", spellcheck: "false" },
@@ -1648,7 +1670,7 @@ class McpServerConfigModal extends Modal {
 		};
 		bindLive(cmdInput, setCmdError, cmdMsg);
 
-		const argsFieldInfo = makeField(formView, t("mcpServerArgs"));
+		const argsFieldInfo = makeField(connectionFields, t("mcpServerArgs"), true);
 		const argsInput = argsFieldInfo.field.createEl("input", {
 			cls: "semlink-editor-input",
 			attr: { type: "text", placeholder: "--port 8080 --verbose", spellcheck: "false" },
@@ -1659,7 +1681,7 @@ class McpServerConfigModal extends Modal {
 		const syncType = (): void => {
 			const isStdio = typeSel.value === "stdio";
 			urlFieldInfo.field.toggleClass("semlink-hidden", isStdio);
-			headersFieldInfo.field.toggleClass("semlink-hidden", isStdio);
+			headersField.toggleClass("semlink-hidden", isStdio);
 			cmdFieldInfo.field.toggleClass("semlink-hidden", !isStdio);
 			argsFieldInfo.field.toggleClass("semlink-hidden", !isStdio);
 		};
@@ -1673,31 +1695,11 @@ class McpServerConfigModal extends Modal {
 
 		// ── JSON 视图：完整配置（可粘贴 {"name":{…}} / {"mcpServers":{…}} 回填） ──
 		jsonView.createDiv({ cls: "semlink-editor-field-label", text: t("mcpFullConfig") });
-		const jsonArea = jsonView.createEl("textarea", { cls: "semlink-editor-input semlink-monospace" });
-		jsonArea.rows = 12;
-		jsonView.createDiv({ cls: "semlink-mcp-edit-desc", text: t("mcpJsonPasteHint") });
-		const jsonCopyBtn = jsonView.createEl("button", {
-			cls: "semlink-btn-secondary semlink-mcp-json-copy",
-			text: t("mcpJsonCopy"),
-		});
-		jsonCopyBtn.addEventListener("click", () => {
-			void navigator.clipboard.writeText(jsonArea.value)
-				.then(() => new Notice(t("mcpCopied")))
-				.catch(() => new Notice(t("mcpCopyFailed")));
+		const jsonArea = jsonView.createEl("textarea", {
+			cls: "semlink-editor-input semlink-monospace",
+			attr: { "aria-label": t("mcpFullConfig"), spellcheck: "false" },
 		});
 
-		const headersOfForm = (): Record<string, string> => {
-			const raw = headersInput.value.trim();
-			if (!raw) return {};
-			const out: Record<string, string> = {};
-			try {
-				const obj = JSON.parse(raw) as Record<string, unknown>;
-				for (const [k, v] of Object.entries(obj)) out[k] = String(v);
-			} catch {
-				return {};
-			}
-			return out;
-		};
 		const buildJson = (): string => {
 			const isStdio = typeSel.value === "stdio";
 			const name = nameInput.value.trim() || "my-mcp-server";
@@ -1708,7 +1710,7 @@ class McpServerConfigModal extends Modal {
 				server.args = argsInput.value.trim() ? argsInput.value.trim().split(/\s+/) : [];
 			} else {
 				server.url = urlInput.value.trim();
-				const headers = headersOfForm();
+				const headers = readHeaders();
 				if (Object.keys(headers).length > 0) server.headers = headers;
 			}
 			if (!isNaN(timeout) && timeout > 0) server.timeoutMs = timeout;
@@ -1716,23 +1718,24 @@ class McpServerConfigModal extends Modal {
 			return JSON.stringify({ [name]: server }, null, 2);
 		};
 
+		const isJsonView = (): boolean => !jsonView.hasAttribute("inert");
 		const setView = (json: boolean): void => {
-			formView.toggleClass("semlink-hidden", json);
-			jsonView.toggleClass("semlink-hidden", !json);
+			if (isJsonView() === json) return;
+			formView.toggleAttribute("inert", json);
+			jsonView.toggleAttribute("inert", !json);
 			formBtn.toggleClass("is-active", !json);
 			jsonBtn.toggleClass("is-active", json);
+			formBtn.setAttr("aria-pressed", String(!json));
+			jsonBtn.setAttr("aria-pressed", String(json));
 			if (json) jsonArea.value = buildJson();
 		};
 		formBtn.addEventListener("click", () => setView(false));
-		jsonBtn.addEventListener("click", () => setView(true));
-		// 表单变化时同步 JSON 视图（切到 JSON 视图也会重建一次）
-		for (const el of [nameInput, typeSel, timeoutInput, protoSel, urlInput, cmdInput, argsInput, headersInput]) {
-			const sync = (): void => {
-				if (!jsonView.hasClass("semlink-hidden")) jsonArea.value = buildJson();
-			};
-			el.addEventListener("input", sync);
-			el.addEventListener("change", sync);
-		}
+		jsonBtn.addEventListener("click", () => {
+			if (isJsonView()) return;
+			const invalid = invalidHeader();
+			if (invalid) focusField(invalid);
+			else setView(true);
+		});
 
 		const error = contentEl.createDiv({ cls: "semlink-guide-error semlink-hidden" });
 
@@ -1763,7 +1766,7 @@ class McpServerConfigModal extends Modal {
 		saveBtn.addEventListener("click", () => {
 			// JSON 视图激活时：解析粘贴的完整配置（{"name":{…}} / {"mcpServers":{…}}）
 			// 回填表单，然后走同一条行内校验路径。
-			if (!jsonView.hasClass("semlink-hidden")) {
+			if (isJsonView()) {
 				try {
 					const parsed = JSON.parse(jsonArea.value) as Record<string, unknown>;
 					const servers = (parsed.mcpServers ?? parsed) as Record<string, Record<string, unknown>>;
@@ -1774,19 +1777,21 @@ class McpServerConfigModal extends Modal {
 					const s = servers[firstKey];
 					nameInput.value = firstKey;
 					typeSel.value = typeof s.type === "string" ? s.type : (s.command ? "stdio" : "http");
+					timeoutInput.value = typeof s.timeoutMs === "number" || typeof s.timeoutMs === "string" ? String(s.timeoutMs) : "";
+					protoSel.value = typeof s.protocolVersion === "string" ? s.protocolVersion : "";
 					urlInput.value = typeof s.url === "string" ? s.url : "";
 					cmdInput.value = typeof s.command === "string" ? s.command : "";
 					argsInput.value = Array.isArray(s.args) ? (s.args as unknown[]).map(String).join(" ")
 						: typeof s.args === "string" ? s.args : "";
-					headersInput.value = s.headers && typeof s.headers === "object"
-						? JSON.stringify(s.headers, null, 2)
-						: "";
+					if (s.headers != null && (typeof s.headers !== "object" || Array.isArray(s.headers))) throw new Error("headers");
+					setHeaderRows(Object.entries(s.headers ?? {}).map(([name, value]) => [name, String(value)]));
 				} catch {
 					error.setText(t("mcpJsonInvalid"));
 					error.removeClass("semlink-hidden");
 					return;
 				}
 				syncType();
+				setView(false);
 			}
 			// 行内校验：名称必填 / Timeout 正整数 / URL http 开头 / stdio 命令必填。
 			setNameError(nameMsg());
@@ -1795,11 +1800,12 @@ class McpServerConfigModal extends Modal {
 			setCmdError(cmdMsg());
 			for (const [input, msg] of [
 				[nameInput, nameMsg()],
-				[timeoutInput, timeoutMsg()],
 				[urlInput, urlMsg()],
 				[cmdInput, cmdMsg()],
+				[timeoutInput, timeoutMsg()],
 			] as Array<[HTMLInputElement, string]>) {
 				if (msg) {
+					if (input === timeoutInput) advanced.open = true;
 					focusField(input);
 					return;
 				}
@@ -1809,27 +1815,20 @@ class McpServerConfigModal extends Modal {
 			const url = urlInput.value.trim();
 			const command = cmdInput.value.trim();
 			const args = argsInput.value.trim();
-			const headersRaw = headersInput.value.trim();
 			const protocol = protoSel.value;
-			let headers: Record<string, string> | undefined;
-			if (!isStdio && headersRaw) {
-				try {
-					const obj = JSON.parse(headersRaw) as Record<string, unknown>;
-					headers = {};
-					for (const [k, v] of Object.entries(obj)) headers[k] = String(v);
-				} catch {
-					error.setText(t("mcpJsonInvalid"));
-					error.removeClass("semlink-hidden");
-					return;
-				}
+			const invalid = invalidHeader();
+			if (invalid) {
+				focusField(invalid);
+				return;
 			}
+			const headers = readHeaders();
 			const timeout = parseInt(timeoutInput.value.trim(), 10);
 			const shared = {
 				name,
 				type: typeSel.value as McpClientServer["type"],
 				...(isStdio
 					? { command, args: args || undefined }
-					: { url, ...(headers && Object.keys(headers).length > 0 ? { headers } : {}) }),
+					: { url, ...(Object.keys(headers).length > 0 ? { headers } : {}) }),
 				...(isNaN(timeout) || timeout <= 0 ? {} : { timeoutMs: timeout }),
 				...(protocol ? { protocolVersion: protocol } : {}),
 			};
@@ -1837,7 +1836,11 @@ class McpServerConfigModal extends Modal {
 			if (editing && this.server) {
 				Object.assign(this.server, shared);
 				if (isStdio) { delete this.server.url; delete this.server.headers; }
-				else { delete this.server.command; delete this.server.args; }
+				else {
+					delete this.server.command;
+					delete this.server.args;
+					if (!Object.keys(headers).length) delete this.server.headers;
+				}
 			} else {
 				list.push({ id: `mcp-${Date.now()}`, ...shared, enabled: true });
 			}
@@ -1851,10 +1854,111 @@ class McpServerConfigModal extends Modal {
 	}
 }
 
-/** 分享弹窗：把 semlink MCP 集成到第三方客户端（Claude Code 命令 +
+class BuiltInMcpConfigModal extends Modal {
+	constructor(
+		app: App,
+		private plugin: SmartVaultPlugin,
+		private server: "semlink" | "semlink-debug",
+		private onSaved: () => void,
+	) {
+		super(app);
+		this.modalEl.addClass("semlink-mcp-edit-modal", "smart-vault-settings");
+	}
+
+	onOpen(): void {
+		const debug = this.server === "semlink-debug";
+		const settings = this.plugin.settings;
+		this.titleEl.setText(this.server);
+		const form = this.contentEl.createEl("form");
+		const portField = form.createEl("label", { cls: "semlink-mcp-field" });
+		portField.createSpan({ cls: "semlink-editor-field-label", text: t("mcpPort") });
+		const portInput = portField.createEl("input", {
+			cls: "semlink-editor-input",
+			attr: { type: "text", inputmode: "numeric", value: String(debug ? settings.debugMcpPort ?? 3002 : settings.mcpPort) },
+		});
+		let keyInput: HTMLInputElement | undefined;
+		if (!debug) {
+			const keyField = form.createEl("label", { cls: "semlink-mcp-field" });
+			keyField.createSpan({ cls: "semlink-editor-field-label", text: t("mcpAccessKey") });
+			keyInput = keyField.createEl("input", {
+				cls: "semlink-editor-input",
+				attr: { type: "password", autocomplete: "off", placeholder: t("mcpAccessKeyPlaceholder") },
+			});
+			keyInput.value = settings.mcpApiKey;
+		}
+		const error = form.createDiv({ cls: "semlink-mcp-edit-desc", attr: { role: "alert" } });
+		const footer = form.createDiv({ cls: "semlink-editor-footer is-simple" });
+		footer.createEl("button", { cls: "semlink-btn-ghost", text: t("cancel"), attr: { type: "button" } })
+			.addEventListener("click", () => this.close());
+		const save = footer.createEl("button", { cls: "semlink-btn-primary", text: t("editorSave"), attr: { type: "submit" } });
+		form.addEventListener("submit", async (event) => {
+			event.preventDefault();
+			if (save.disabled) return;
+			const raw = portInput.value.trim();
+			const port = Number(raw);
+			if (!/^\d+$/.test(raw) || port < 1 || port > 65535) {
+				error.setText(t("mcpPortInvalid"));
+				portInput.focus();
+				return;
+			}
+			save.disabled = true;
+			error.empty();
+			try {
+				await this.saveConfig(port, keyInput?.value.trim());
+				this.close();
+				this.onSaved();
+			} catch (cause) {
+				error.setText(cause instanceof Error ? cause.message : t("noticeMcpFailed"));
+			} finally {
+				save.disabled = false;
+			}
+		});
+	}
+
+	private async saveConfig(port: number, apiKey?: string): Promise<void> {
+		const plugin = this.plugin;
+		const settings = plugin.settings;
+		const debug = this.server === "semlink-debug";
+		const portKey = debug ? "debugMcpPort" : "mcpPort";
+		const previousPort = settings[portKey];
+		const previousKey = settings.mcpApiKey;
+		const portChanged = (previousPort ?? 3002) !== port;
+		if (!portChanged && (apiKey === undefined || apiKey === previousKey)) return;
+		const running = () => debug ? plugin.debugMcpServer : plugin.mcpServer;
+		const restart = portChanged && !!(running() || (debug ? settings.debugMcpEnabled : settings.mcpEnabled));
+		const stop = () => debug ? plugin.stopDebugMcpServer() : plugin.stopMcpServer();
+		const start = () => debug ? plugin.startDebugMcpServer(false) : plugin.startMcpServer(false);
+		if (restart) await stop();
+		settings[portKey] = port;
+		if (apiKey !== undefined) settings.mcpApiKey = apiKey;
+		try {
+			if (restart) {
+				await start();
+				if (!running()) throw new Error(debug ? t("noticeMcpFailed") : plugin.mcpLastError ?? t("noticeMcpFailed"));
+			}
+			await plugin.saveSettings();
+		} catch (cause) {
+			if (restart) await stop();
+			if (previousPort === undefined) delete settings.debugMcpPort;
+			else settings[portKey] = previousPort;
+			settings.mcpApiKey = previousKey;
+			if (restart) {
+				if (debug) await plugin.startDebugMcpServer();
+				else await plugin.startMcpServer();
+			}
+			throw cause;
+		}
+	}
+
+	onClose(): void {
+		this.contentEl.empty();
+	}
+}
+
+/** 分享弹窗：把 MCP 服务集成到第三方客户端（Claude Code 接入提示 +
  *  通用 mcpServers JSON），每段带一键复制。 */
 class McpShareModal extends Modal {
-	constructor(app: App, private plugin: SmartVaultPlugin) {
+	constructor(app: App, private name: string, private url: string, private apiKey?: string) {
 		super(app);
 		this.modalEl.addClass("semlink-mcp-edit-modal");
 		this.modalEl.addClass("smart-vault-settings");
@@ -1863,8 +1967,6 @@ class McpShareModal extends Modal {
 	onOpen(): void {
 		this.titleEl.setText(t("mcpShareTitle"));
 		const { contentEl } = this;
-		const mcpUrl = `http://127.0.0.1:${this.plugin.settings.mcpPort}/mcp`;
-		const key = this.plugin.settings.mcpApiKey;
 
 		const copy = (text: string): void => {
 			void navigator.clipboard.writeText(text).then(() => new Notice(t("mcpCopied")));
@@ -1889,14 +1991,20 @@ class McpShareModal extends Modal {
 		section(
 			t("claudeCodeCmd"),
 			t("claudeCodeDesc"),
-			t("mcpConnectInstruction").replace("{url}", mcpUrl),
+			t("mcpConnectInstruction").replace("{url}", this.url),
 		);
 
 		section(
 			t("claudeDesktopConfig"),
 			t("claudeDesktopDesc"),
 			JSON.stringify(
-				{ semlink: { type: "http", url: mcpUrl, ...(key ? { headers: { Authorization: `Bearer ${key}` } } : {}) } },
+				{
+					[this.name]: {
+						type: "http",
+						url: this.url,
+						...(this.apiKey ? { headers: { Authorization: `Bearer ${this.apiKey}` } } : {}),
+					},
+				},
 				null,
 				2,
 			),
@@ -1953,10 +2061,10 @@ class ExcludePathsModal extends Modal {
 export function renderSettingsTabInto(
 	container: HTMLElement,
 	plugin: SmartVaultPlugin,
-	tab?: SettingsTab,
+	options?: EmbeddedSettingsOptions,
 ): { destroy(): void; tab: SmartVaultSettingTab } {
 	const view = new SmartVaultSettingTab(plugin.app, plugin);
-	view.displayInto(container, { tab });
+	view.displayInto(container, options);
 	return {
 		destroy: () => view.destroy(),
 		tab: view,

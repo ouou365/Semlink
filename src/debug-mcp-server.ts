@@ -658,13 +658,13 @@ export class DebugMcpServer {
 		return this._port;
 	}
 
-	start(): Promise<void> {
+	start(allowPortFallback = true): Promise<void> {
 		return new Promise((resolve, reject) => {
 			this.server = createServer((req, res) => {
 				void this.handleRequest(req, res);
 			});
 			this.server.on("error", (err: NodeJS.ErrnoException) => {
-				if (err.code === "EADDRINUSE") {
+				if (allowPortFallback && err.code === "EADDRINUSE" && this._port < 65535) {
 					console.warn(`[Semlink] debug MCP port ${this._port} in use, trying ${this._port + 1}`);
 					this._port++;
 					this.server!.listen(this._port, "127.0.0.1");

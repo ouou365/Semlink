@@ -178,6 +178,8 @@ export function attachNoteShareAction(
 			const path = view.file?.path;
 			if (path) onClick(path);
 		});
+		btn.addClass("semlink-note-share-action");
+		btn.removeAttribute("title");
 		(view as unknown as { semlinkShareBtn?: HTMLElement }).semlinkShareBtn = btn;
 	}
 	const shared = view.file?.path ? isShared(view.file.path) : false;

@@ -175,9 +175,9 @@ export function renderUsageDashboard(
 	void (async () => {
 		const pro = plugin.licenseManager.isPro();
 		const selection = { ...filter };
-		const [s, allTimeRecords] = await Promise.all([
+		const [s, sessions] = await Promise.all([
 			plugin.usageStore.summary(selection),
-			plugin.usageStore.recordsFor({ range: "all", model: selection.model }),
+			plugin.historyStore.load(),
 		]);
 		if (!host.isConnected) return;
 		const doc = host.ownerDocument;
@@ -257,18 +257,10 @@ export function renderUsageDashboard(
 			if (unit) v.createSpan({ cls: "semlink-usage-card-unit", text: unit });
 			return v;
 		};
+		card(t("usageConversationTotal"), fmtNum(sessions.length));
 		card(t("usageRequestsTotal"), fmtNum(s.reqs), t("usageRequestsUnit"));
 		const total = s.inTok + s.outTok;
 		card(t("usageTokensTotal"), fmtCompact(total)).setAttribute("title", fmtNum(total));
-		const activeDays = new Set(allTimeRecords.map((record) => new Date(record.ts).toDateString())).size;
-		card(t("usageActiveDays"), fmtNum(activeDays));
-
-		// ── Empty state (no records at all, or filter matches nothing) ──
-		if (s.reqs === 0) {
-			host.createDiv({ cls: "semlink-usage-empty", text: t("usageEmpty") });
-			renderExport();
-			return;
-		}
 
 		// ── Pro gate: blur the detail area for free users ──
 		const body = host.createDiv({ cls: pro ? "semlink-usage-body" : "semlink-usage-body semlink-usage-locked" });
@@ -276,12 +268,19 @@ export function renderUsageDashboard(
 			const gate = body.createDiv({ cls: "semlink-usage-gate" });
 			gate.createDiv({ cls: "semlink-usage-gate-title", text: t("usageProTitle") });
 			gate.createDiv({ cls: "semlink-usage-gate-desc", text: t("usageProDesc") });
-			const btn = gate.createEl("button", { cls: "mod-cta", text: t("unlockPro") });
+			const btn = gate.createEl("button", { cls: "mod-cta semlink-usage-unlock", text: t("unlockPro") });
 			btn.addEventListener("click", () => {
 				// Keep this screen mounted; when the license modal closes,
 				// re-render with the fresh license state (blur drops away).
 				new LicenseModal(plugin.app, plugin, () => rerender()).open();
 			});
+		}
+
+		// ── Empty state (no records at all, or filter matches nothing) ──
+		if (s.reqs === 0) {
+			host.createDiv({ cls: "semlink-usage-empty", text: t("usageEmpty") });
+			renderExport();
+			return;
 		}
 
 		// ── Tokens main chart (stack by model) ──
