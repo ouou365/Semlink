@@ -9,7 +9,7 @@ export type LocalOcrRequest =
 	| { id: number; image: string; pass: PdfOcrPass; count: number };
 export type LocalOcrReply = { id: number; regions?: PdfLayoutRegion[]; error?: string };
 
-const scope = globalThis as unknown as {
+const scope = self as unknown as {
 	onmessage: (event: MessageEvent<LocalOcrRequest>) => void;
 	postMessage: (reply: LocalOcrReply) => void;
 };

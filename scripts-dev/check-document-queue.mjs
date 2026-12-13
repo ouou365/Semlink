@@ -13,9 +13,9 @@ const { outputFiles } = await build({
 let now = 0;
 const timers = [];
 const module = {};
-new Function("module", "require", "performance", "setTimeout", outputFiles[0].text)(
+new Function("module", "require", "performance", "window", outputFiles[0].text)(
 	module, () => ({ FuzzySuggestModal: class {} }), { now: () => now },
-	(fn, ms) => timers.push({ fn, due: now + ms }),
+	{ setTimeout: (fn, ms) => timers.push({ fn, due: now + ms }) },
 );
 const { runDocumentQueue, documentOcrWaiter, readDocumentOptions, maxParallelFiles } = module.exports;
 const tick = () => new Promise(resolve => setImmediate(resolve));

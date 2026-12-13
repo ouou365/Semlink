@@ -160,10 +160,10 @@ async function recognizePdfLayout(
 		await options.waitForOcrSlot?.();
 		options.signal?.throwIfAborted();
 		options.onOcrLog?.(`OCR [${pass}] · #${attempt + 1}`);
-		let timer: ReturnType<typeof setTimeout> | undefined;
+		let timer: number | undefined;
 		try {
 			const timeout = new Promise<null>(resolve => {
-				timer = setTimeout(() => resolve(null), OCR_ATTEMPT_TIMEOUT_MS);
+				timer = window.setTimeout(() => resolve(null), OCR_ATTEMPT_TIMEOUT_MS);
 			});
 			const regions = await Promise.race([ocr(image, pass, pictureCount), timeout]);
 			if (regions) return regions;
@@ -173,7 +173,7 @@ async function recognizePdfLayout(
 			options.onOcrLog?.(`OCR [${pass}] · ${String(error)}`);
 			if (error instanceof OcrResponseFormatError) formatError = error;
 		} finally {
-			clearTimeout(timer);
+			window.clearTimeout(timer);
 		}
 	}
 	if (formatError) throw formatError;

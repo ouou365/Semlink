@@ -172,7 +172,7 @@ export function documentOcrWaiter(options: DocumentOptions, isPro: () => boolean
 				starts.push(now);
 				return;
 			}
-			await new Promise<void>(resolve => setTimeout(resolve, Math.ceil(60_000 - (now - starts[starts.length - limit]))));
+			await new Promise<void>(resolve => window.setTimeout(resolve, Math.ceil(60_000 - (now - starts[starts.length - limit]))));
 		}
 	};
 }
