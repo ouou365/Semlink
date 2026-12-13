@@ -1,6 +1,6 @@
 {
 	"name": "semlink",
-	"version": "2.6.1",
+	"version": "2.7.0",
 	"description": "Semlink: Semantic search for Obsidian Vault via MCP",
 	"main": "main.js",
 	"scripts": {
@@ -28,13 +28,16 @@
 	},
 	"dependencies": {
 		"@larksuiteoapi/node-sdk": "^1.72.0",
+		"@paddleocr/paddleocr-js": "0.4.2",
 		"@sqlite.org/sqlite-wasm": "^3.54.1-build1",
+		"@techstark/opencv-js": "4.10.0-release.1",
 		"@types/pako": "^2.0.4",
 		"cfb": "^1.2.2",
 		"diff": "9.0.0",
 		"fflate": "^0.8.3",
 		"force-graph": "^1.51.4",
 		"mammoth": "^1.13.0",
+		"onnxruntime-web": "1.31.1",
 		"pako": "^3.0.1",
 		"qrcode": "^1.5.4",
 		"sql.js": "^1.11.0",

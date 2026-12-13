@@ -1,6 +1,7 @@
 {
 	"compilerOptions": {
 		"baseUrl": ".",
+		"paths": { "@paddleocr/paddleocr-js": ["./node_modules/@paddleocr/paddleocr-js/dist/index.d.ts"] },
 		"inlineSourceMap": true,
 		"inlineSources": true,
 		"module": "ESNext",

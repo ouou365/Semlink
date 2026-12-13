@@ -1,126 +1,50 @@
-# 🧠 Semlink — Agentic Knowledge Workspace
+# Semlink para Obsidian
 
-**Deixe o seu Obsidian Vault pensar, colaborar e agir.**
+[English](README.md) · [简体中文](README_CN.md) · [繁體中文](README_zh-Hant.md) · [日本語](README_ja.md) · [한국어](README_ko.md) · [Deutsch](README_de.md) · [Français](README_fr.md) · [Español](README_es.md) · **Português** · [Italiano](README_it.md) · [Русский](README_ru.md)
 
-**Português** | [English](README.md) | [简体中文](README_CN.md) | [繁體中文](README_zh-Hant.md) | [日本語](README_ja.md) | [한국어](README_ko.md) | [Deutsch](README_de.md) | [Français](README_fr.md) | [Español](README_es.md) | [Italiano](README_it.md) | [Русский](README_ru.md)
+**Faça perguntas sobre suas notas, confira os trechos citados e salve a resposta em Markdown.** O Semlink funciona na barra lateral do Obsidian com sua chave de API ou um modelo local.
 
-O Semlink transforma o seu Vault do Obsidian em um espaço de conhecimento agêntico — um assistente de IA que vive na sua barra lateral, busca tudo o que você já anotou, raciocina sobre isso com ferramentas reais, cita cada afirmação de volta para as suas notas e compartilha o que aprende. O agente inteiro vem dentro do plugin: sem Claude Desktop, sem Cursor, sem terminal, sem nenhum cliente de terceiros para instalar. Traga a sua própria chave — e o seu Vault começa a pensar.
+![Semlink ao lado de uma nota no Obsidian](assets/screenshot-overview.png)
 
+## Comece com uma nota
 
-![Semlink — agentic knowledge workspace living in the Obsidian sidebar](assets/screenshot-overview.png)
+1. Procure **Semlink** nos plugins da comunidade do **Obsidian para computador 1.6.0 ou posterior**. Instale e ative o plugin.
+2. Abra o Semlink pelo ícone à esquerda. Escolha um provedor, informe a chave de API se necessário e selecione um modelo de chat que possa usar ferramentas. Você também pode conectar um serviço local como o Ollama.
+3. Arraste uma ata para o chat e pergunte “O que decidimos e quem ficou responsável pelo próximo passo?”. Clique no número da citação para conferir o texto original e salve a resposta como nota.
+4. O modelo de chat já permite ler notas e pesquisar por palavras-chave. Para pesquisar por significado, escolha os caminhos a excluir em **Arquivos** e configure o **Modelo de embedding**.
 
-## 🤔 Por que o Semlink?
+Este guia descreve o código atual. Consulte as notas de versão para saber quais recursos estão disponíveis na sua instalação.
 
-Você escreve há anos. Aí você faz uma pergunta sobre o seu próprio conhecimento — e o fluxo é: lembrar em qual pasta estava, Ctrl+F, copiar e colar em uma janela de chat, perder o fio da meada.
+## Retome um projeto
 
-A maioria dos plugins de IA para Obsidian depende de clientes de agente de terceiros — e esses clientes são aplicações de agente feitas para programação. Você recebe um assistente de programação que dá uma passadinha nas suas notas, não um agente que realmente trabalha dentro delas.
+- **Recupere o contexto.** Crie um projeto, selecione as pastas de origem e agrupe as conversas relacionadas. Expanda uma chamada de ferramenta para conferir a solicitação e os resultados.
+- **Inclua documentos.** Arraste arquivos PDF, DOCX, PPT, PPTX ou TXT para o **Converter**. O destino padrão dos arquivos Markdown é `Converted documents`. Para digitalizações, o PaddleOCR baixa os modelos no primeiro uso e roda localmente. Você também pode escolher um modelo remoto que aceite imagens. Clique no progresso para ver o estado de cada página e o tempo restante.
+- **Confira informações recentes.** Ative um serviço em **Conexões → Pesquisa na web**. Se necessário, insira a chave e clique em **Testar e salvar**. Peça referências separadas para suas notas e as fontes públicas. As opções são Tavily, Perplexity, Brave Search, Exa, SerpApi, You.com e DeepSeek.
+- **Guarde rascunhos.** Abra **Histórico de versões da nota** no menu da nota ou na paleta de comandos. Salve a primeira versão para registrar as alterações automaticamente, comparar versões e restaurar o texto anterior.
+- **Compartilhe o resultado.** Envie um link ou QR Code para leitura na rede local. Ao encerrar o compartilhamento, o link deixa de funcionar.
 
-O Semlink foi construído ao contrário:
+## Modelos e outros aplicativos
 
-**O espaço de trabalho é o Vault, e o agente vem integrado de fábrica — não enxertado por fora.** Instale o plugin, cole a sua chave, pergunte. O agente pensa, chama ferramentas, lê as suas notas e responde com citações numeradas — inteiramente dentro do Obsidian. Você não precisa confiar na resposta. Você assiste a ela ser construída — e depois a verifica.
+Em **Modelo**, filtre por recurso, configure chaves ou adicione um endpoint personalizado. Em [Explorar modelos](https://getsemlink.com/models/), compare janelas de contexto, tipos de entrada e saída, preços de API e assinaturas. Copie o ID do modelo do provedor escolhido.
 
-### Semlink vs. Copilot for Obsidian
+Em **Conexões → MCP**, copie os dados de conexão de **semlink** para o Claude, Codex ou Cursor. O servidor integrado aceita conexões apenas do próprio computador, por padrão em `http://127.0.0.1:3001/mcp`. Deixe o Obsidian aberto enquanto o cliente pesquisa e lê suas notas.
 
-| | Semlink | Copilot for Obsidian |
-|---|---|---|
-| Zero ferramentas externas | ✅ Agente, RAG e compartilhamento, tudo integrado ao plugin | ❌ O agente exige opencode, o RAG exige Miyo — instalações separadas |
-| Loop de agente (buscar → ler → raciocinar) | ✅ 9 ferramentas, o modelo decide o que ler | 🟡 Roteado através de um cliente externo |
-| Transparência do raciocínio | ✅ Pensamento + rastros de ferramentas, transmitidos ao vivo dentro do plugin | 🟡 O loop acontece fora do Obsidian |
-| Citações | ✅ Um registro de numeração único por turno; clique em uma citação para saltar para a nota de onde ela veio | 🟡 Notas de origem listadas |
-| Compartilhar uma resposta | ✅ Página web na LAN + QR code, revogue quando quiser | ❌ Copiar e colar |
-| Outras IAs podem ler o seu Vault (MCP) | ✅ Servidor local integrado | ❌ |
+## Gratuito e Pro
 
-### Escolhas que fizemos de propósito
+A pesquisa, o chat com citações, a indexação, o OCR local e o servidor MCP integrado são gratuitos. **Um pagamento único dá acesso vitalício ao Pro em até 3 dispositivos.** Ative a licença em **Geral → Licença**.
 
-🧠 **O agente é um residente, não um visitante.** Tudo o que o agente precisa — busca, ferramentas, rastro de raciocínio, citações, compartilhamento — vem no plugin. Clientes de IA externos são bem-vindos via MCP, mas são um bônus opcional, nunca um pré-requisito.
+| Recurso | Gratuito | Pro |
+| --- | --- | --- |
+| Histórico | 5 conversas recentes | Pesquisa em títulos e mensagens salvas, fixação de conversas |
+| Projetos | 1 projeto com 5 conversas ativas | Projetos e conversas ativas por projeto sem limite |
+| Conversão simultânea | Até 3 arquivos | Até 10 arquivos |
+| OCR remoto | Até 10 solicitações por minuto | Até 20 solicitações por minuto |
+| Uso | Totais | Tendências e detalhes por modelo |
 
-🗄️ **Local-first, estruturalmente.** O seu índice é um arquivo SQLite no seu próprio disco. Não existe servidor do Semlink — não é "prometemos não enviar as suas notas", é que literalmente não há para onde enviá-las.
+Por padrão, o Semlink mantém 500 conversas no dispositivo. Ao atingir o limite, remove primeiro as conversas mais antigas que não foram fixadas. Salve as respostas importantes como notas.
 
-🔑 **BYOK, sem adivinhação.** Um catálogo com 24 provedores de chat (mais de 1.800 modelos, com preços e janelas de contexto) e um catálogo dedicado de provedores de embedding deixam tudo configurado em poucos cliques; runtimes locais como o Ollama funcionam sem chave alguma. O Semlink não adiciona markup e nunca toca nos seus tokens — o seu provedor cobra você diretamente.
+## Dados e custos
 
-🪟 **Um cidadão do Vault.** Arraste uma nota para o chat para anexá-la, salve respostas de volta como notas, veja o anel de contexto encher em tempo real. A indexação dá passagem enquanto você digita. O espaço de trabalho vive onde as suas notas já vivem — nada para exportar, nada para sincronizar.
+O índice e o histórico ficam no dispositivo. Conforme o recurso, os serviços em nuvem recebem perguntas e contexto, texto para indexação, imagens das páginas ou termos de pesquisa. Você pode usar modelos locais e desativar a pesquisa na web. Os provedores podem cobrar pelo uso das APIs separadamente. [Privacidade](https://getsemlink.com/privacy.html)
 
-## ✨ Funcionalidades marcantes
-
-### 🔗 Citações que você realmente pode seguir
-
-Cada turno usa um único registro de numeração que atravessa o rastro de raciocínio, o corpo da resposta e os cartões de origem — o `[3]` da resposta é o mesmo `[3]` que você viu o modelo ler. Clique em uma citação e o Obsidian abre a nota no exato ponto de onde ela veio. Uma resposta só é tão boa quanto as notas com as quais você pode verificá-la — então, verifique.
-
-### 📡 Compartilhe uma resposta sem exportar nada
-
-Achou algo que vale a pena mostrar? Um clique publica a troca inteira — pergunta, rastro de raciocínio, resposta, cartões de origem — como uma página web limpa na sua LAN. Envie o link ou o QR code; o leitor abre em qualquer navegador, sem Obsidian, sem conta, sem instalação. Pare de compartilhar e a página deixa de existir. Nada nunca sai da sua rede.
-
-### 🪟 Assista o agente trabalhar, ao vivo
-
-A resposta não é a única saída — o raciocínio também é. O pensamento é transmitido conforme acontece, cada chamada de ferramenta (`search_notes` → `get_section` → …) é registrada com o seu resultado, e o anel de contexto mostra quão cheia está a janela do modelo, com a taxa de acerto do cache incluída. Você vê exatamente o que o modelo viu — e é exatamente esse o ponto.
-
-## 🚀 Início rápido
-
-1. **Instale** — com um clique na [página do plugin](https://community.obsidian.md/plugins/semlink), ou busque "Semlink" em Ajustes → Plugins comunitários.
-2. **Configure** — escolha provedores no catálogo (ou cole um endpoint personalizado) e adicione a sua API key. O onboarding de três passos valida chat + embedding e inicia a indexação.
-3. **Pergunte.** Abra a barra lateral: *"O que eu já escrevi sobre Zettelkasten?"* — e observe: raciocínio → `search_notes` → `get_note` → uma resposta com [1][2][3].
-
-É isso. Sem cliente de agente, sem configuração de servidor. As suas notas nunca são modificadas — o Semlink apenas lê.
-
-## 🧠 Pense — um agente que mostra o trabalho
-
-- **Nove ferramentas integradas**, com o modelo decidindo o que consultar ao responder: busca semântica, leitura de nota, leitura de seção, notas semelhantes, grep com regex, listagens do índice com marcações de tempo, reconhecimento da nota atual. Ele não recupera três chunks e alucina sobre eles; ele busca, lê a seção certa e mostra cada passo.
-- **Um raciocínio que você pode inspecionar.** Cada resposta carrega o raciocínio do modelo e cada chamada de ferramenta (`search_notes` → `get_section` → …), transmitidos ao vivo — não uma caixa-preta confiante.
-- **Citações que conferem.** Um registro de numeração único por turno atravessa o rastro de raciocínio, o corpo da resposta e os cartões de origem; clique em uma citação para saltar direto para a nota (e a linha) de onde ela veio.
-- **Uma busca que alcança tudo**: consulte por significado em todas as notas que você já escreveu, com sugestões de notas semelhantes e grep com regex para quando você *sabe* a string exata.
-
-## 🤝 Colabore — conhecimento que sai do silo (nos seus termos)
-
-- **Compartilhe uma conversa pela sua LAN**: um clique publica as perguntas e respostas em uma página web limpa — envie o link ou o QR code, o leitor abre em qualquer navegador e você revoga o compartilhamento quando quiser. Nada sai da sua rede.
-- **Respostas viram notas**: salve qualquer resposta de volta no seu Vault com um clique.
-- **Anexe arrastando e soltando**: solte uma nota em qualquer lugar do painel — `[[wiki-links]]` são resolvidos inline — e o agente a lê primeiro.
-- **Opcional: deixe as suas outras IAs entrarem.** As mesmas ferramentas vêm como um servidor MCP local, então Claude Desktop, Claude Code e Cursor também podem buscar e citar o seu Vault. Estritamente opcional — o agente integrado não precisa de ajuda.
-
-## ⚡ Aja — controle em tempo real
-
-- **Um painel de RAG, não uma barra de progresso**: métricas do Vault, progresso real de embedding nota por nota e interruptores de índice / auto-embedding que fazem efeito imediatamente — mesmo no meio de uma execução.
-- **Reconfigure sem cerimônia**: troque o modelo de embedding e uma reindexação completa começa automaticamente; o guia revalida a sua chave e leva você direto ao passo certo.
-- **Indexação em tempo real** que acompanha cada mudança de arquivo enquanto você escreve — e dá passagem enquanto você digita, então o editor nunca engasga.
-- **Controle pela paleta de comandos** sobre indexação, MCP, log de depuração e progresso.
-
-## 🔑 BYOK — traga a sua própria chave
-
-Qualquer endpoint compatível com OpenAI ou com Anthropic funciona — DeepSeek, GLM, SiliconFlow, OpenAI, Anthropic, OpenRouter, Ollama, LM Studio e mais de 1.800 outros pelo catálogo integrado. O que importa:
-
-- **Modelo de chat**: escolha no catálogo, com preços e janelas de contexto exibidos, ou adicione um endpoint personalizado (incluindo runtimes locais sem chave)
-- **Modelo de embedding**: um catálogo dedicado de provedores de embedding — SiliconFlow BGE-M3 pré-configurado; Jina, Voyage, Nomic, Mixedbread e mais, ou um endpoint de embedding local sem chave
-- **As suas chaves, as suas tarifas, troca ilimitada** — o uso dos modelos é cobrado pelo seu provedor; o Semlink nunca vê um centavo disso
-
-## 🌐 MCP — opcional, para as suas outras IAs
-
-O agente integrado é completo por si só. Se você também usa Claude Desktop, Claude Code ou Cursor, as mesmas ferramentas são expostas como um servidor MCP local:
-
-```json
-{ "mcpServers": { "semlink": { "type": "http", "url": "http://127.0.0.1:3001/mcp" } } }
-```
-
-Apenas localhost, chave de acesso opcional. Sem retransmissão na nuvem.
-
-## ❓ FAQ
-
-**Preciso do Claude Desktop, do Cursor ou de qualquer outro cliente de IA?**
-Não. O agente completo — rastro de raciocínio, chamadas de ferramentas, citações, compartilhamento — roda dentro do plugin. O MCP existe para que IAs externas *possam* ler o seu Vault, nunca porque precisam.
-
-**Meus dados são enviados a algum lugar?**
-O seu índice vive em `data/`, dentro da pasta do plugin, no seu disco. As únicas chamadas de rede vão para os provedores que *você* configura. O compartilhamento pela LAN fica na sua rede. Veja a [política de privacidade](https://getsemlink.com/privacy.html).
-
-**Qual é a diferença para o Copilot for Obsidian?**
-O Copilot roteia o agente pelo opencode e o RAG pelo Miyo — ferramentas externas que você instala e executa ao lado do plugin. O Semlink mantém o loop inteiro dentro do Obsidian: você vê o raciocínio e cada chamada de ferramenta, o modelo escolhe quais notas ler e as respostas citam notas específicas que você pode abrir. Se o Copilot funciona para você, fique com ele — o Semlink é para quando você quer o espaço de trabalho, não mais clientes.
-
-**Preciso de uma API key?**
-O Semlink é BYOK por design — mas "a sua própria chave" inclui runtimes locais sem chave, como o Ollama, tanto para chat quanto para embeddings. Tiers gratuitos de nuvem (SiliconFlow, Groq…) também funcionam bem.
-
-**Onde fica o índice?**
-`data/vault.db` (SQLite) e `data/vectors.bin`, dentro da pasta do plugin. Apague-os e reindexe quando quiser; nada nunca sai da sua máquina.
-
-**Qual modelo devo usar?**
-Qualquer modelo de chat de contexto longo que você preferir — as respostas citam as suas notas com generosidade. Embeddings são baratos e pouco frequentes (BGE-M3).
-
-## 📜 Licença
-
-MIT — veja [LICENSE](LICENSE). A licença Pro opcional é uma compra única e nunca uma assinatura.
+[Relatar um problema](https://github.com/ouou365/Semlink/issues) · [Licença MIT](LICENSE)

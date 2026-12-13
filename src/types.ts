@@ -39,6 +39,8 @@ export interface ModelProvider {
 	embedPath?: string;
 	/** Kind-tagged model list (embedding / chat / …). */
 	models: ChatModel[];
+	/** Catalog IDs explicitly removed or renamed by the user. */
+	excludedCatalogModels?: string[];
 	/** Model-tab folder this provider is filed under (user-created folders;
 	 *  built-in series folders are name-derived and need no field). */
 	folder?: string;
@@ -306,6 +308,7 @@ export interface FeishuBotConfig {
 import type { LangSetting } from "./i18n";
 
 export interface SmartVaultSettings {
+	webSearchProviders?: Record<string, { enabled?: boolean; apiKey?: string }>;
 	documentConverter?: DocumentOptions;
 	language: LangSetting;
 	/** Unified model-provider list — embedding and chat are not distinct

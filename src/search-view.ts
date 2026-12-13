@@ -1,3 +1,4 @@
+import { providerLabel } from "./provider-display";
 // ========================================
 // Semlink - Semantic Search View (Right Sidebar)
 // ========================================
@@ -7,9 +8,9 @@
 // retrieved notes), with a collapsible list of source note cards. If no chat
 // provider is configured, it falls back to showing the raw result list.
 
-import { ItemView, MarkdownRenderer, MarkdownView, WorkspaceLeaf, TFile, Vault, Notice, Menu, setIcon } from "obsidian";
+import { ItemView, MarkdownRenderer, MarkdownView, WorkspaceLeaf, TFile, Vault, Notice, Menu, setIcon, setTooltip } from "obsidian";
 import { DocumentScreen, documentLabel } from "./document-screen";
-import { DEFAULT_DOCUMENT_OPTIONS } from "./document-options";
+import { readDocumentOptions } from "./document-options";
 import { renderDocumentOcrSetup, saveOcrSelection } from "./document-ocr-setup";
 import type { VectorStore } from "./vector-store";
 import type { EmbeddingClient } from "./embedding-client";
@@ -351,7 +352,7 @@ export class SemanticSearchView extends ItemView {
 	private detailSettingsScrollTop: number | null = null;
 	private detailHeaderEl?: HTMLElement;
 	private documentScreen?: DocumentScreen;
-	private detailScreenKind: "share" | SettingsDetail = "documents";
+	private detailScreenKind: "share" | "document-ocr" | SettingsDetail = "documents";
 	/** 主页任务清单状态（ZCode 式，2026-11-22）：× 收起（视图生命周期
 	 *  内不再出现）+ 换一批的排除集（当前展示的三个键）。 */
 	private sugDismissed = false;
@@ -1750,6 +1751,7 @@ export class SemanticSearchView extends ItemView {
 							// Project 检索范围（2026-11-16）：会话绑定项目时透传
 							// 到工具层 + 系统提示词。
 							project?.folders.length ? project : undefined,
+							runSessionId ?? undefined,
 						);
 						const elapsedSec = thinkElapsedSec();
 						stopAnswerAnim();
@@ -1802,9 +1804,7 @@ export class SemanticSearchView extends ItemView {
 					]);
 					const readNotes = result.readNotes || [];
 					const citeRegistry = result.citeRegistry || [];
-					const citeEntries = hasAttachments
-						? []
-						: buildCitedCards(answer, citeRegistry, readNotes, this.chatClient.latestCiteLines);
+					const citeEntries = buildCitedCards(answer, citeRegistry, readNotes, this.chatClient.latestCiteLines);
 					// Fallback (no registry — e.g. surfaces that don't seed it):
 					// the legacy declared-sources pipeline.
 					const declared = this.matchDeclaredSources(result.declaredSources || [], knownPaths);
@@ -1828,7 +1828,7 @@ export class SemanticSearchView extends ItemView {
 					} else {
 						sourcePaths = usedNotes;
 					}
-					const usedSources = hasAttachments
+					const usedSources = hasAttachments && !citeEntries.length
 						? this.buildUsedSources(
 							turnAttachments.map((p) => ({ chunkId: "", notePath: p, heading: "", contentPreview: "", score: -1 })),
 							usedNotes,
@@ -2126,6 +2126,14 @@ export class SemanticSearchView extends ItemView {
 				// revealed by the "show sources" toggle (CSS on the view root).
 				// Resolvable ones additionally become clickable links.
 				const target = part.n !== undefined ? pathByNumber.get(part.n) : undefined;
+				if (target && /^https?:\/\//i.test(target)) {
+					frag.createEl("a", {
+						cls: "semlink-cite-ref semlink-cite-link external-link",
+						text: `[${part.n}]`,
+						attr: { href: target, title: target, target: "_blank", rel: "noopener noreferrer" },
+					});
+					continue;
+				}
 				const ref = frag.createSpan();
 				ref.className = target ? "semlink-cite-ref semlink-cite-link" : "semlink-cite-ref";
 				ref.setText(`[${part.n}]`);
@@ -3454,7 +3462,7 @@ export class SemanticSearchView extends ItemView {
 	/** 行首原生图标（Lucide，替代 💭/🔧 emoji 前缀）：图标 inline-flex 贴
 	 *  首行、color 继承行色——is-pending 的运行态淡灰随行变色。文本 span
 	 *  挂 semlink-row-text 类，运行中的流光动画只上文本（图标不吃）。 */
-	private prefixRowIcon(row: HTMLElement, iconName: string, text: string, iconLabel?: string): void {
+	private prefixRowIcon(row: HTMLElement, iconName: string, text: string, iconLabel?: string): HTMLElement {
 		const iconSpan = row.createSpan({ cls: "semlink-row-icon" });
 		setIcon(iconSpan, iconName);
 		if (iconLabel) {
@@ -3464,11 +3472,13 @@ export class SemanticSearchView extends ItemView {
 			iconSpan.setAttr("aria-hidden", "true");
 		}
 		row.createSpan({ cls: "semlink-row-text", text });
+		return iconSpan;
 	}
 
 	private renderThinkingToolLabel(row: HTMLElement, name: string, args: unknown): void {
 		const detail = this.toolArgText(args);
-		this.prefixRowIcon(row, this.toolIcon(name), detail || name, detail ? name : undefined);
+		const icon = this.prefixRowIcon(row, this.toolIcon(name), detail || name, detail ? name : undefined);
+		setTooltip(icon, name, { placement: "bottom" });
 	}
 
 	/** Use the primary argument as the preview. Full arguments remain in the tool details. */
@@ -3869,6 +3879,7 @@ export class SemanticSearchView extends ItemView {
 		this.settingsEmbed = renderSettingsTabInto(host, this.plugin, {
 			tab: this.settingsInitialTab,
 			openFeature: (feature) => this.openSettingsDetail(feature),
+			openModelGuide: kind => this.openSetupGuide(kind),
 		});
 	}
 
@@ -3888,9 +3899,14 @@ export class SemanticSearchView extends ItemView {
 	private openDetailScreen(kind: SemanticSearchView["detailScreenKind"], returnToSettings = false): void {
 		this.pushTrace(`openDetailScreen kind=${kind}`);
 		if (this.detailScreenOpen && this.detailScreenKind === kind) return;
-		this.detailSettingsScrollTop = returnToSettings
-			? this.messagesEl.querySelector(".semlink-settings-panel")?.scrollTop ?? 0
-			: null;
+		const withinDocumentSetup = this.detailScreenOpen &&
+			((this.detailScreenKind === "documents" && kind === "document-ocr") ||
+				(this.detailScreenKind === "document-ocr" && kind === "documents"));
+		if (!withinDocumentSetup) {
+			this.detailSettingsScrollTop = returnToSettings
+				? this.messagesEl.querySelector(".semlink-settings-panel")?.scrollTop ?? 0
+				: null;
+		}
 		if (this.settingsMode) {
 			this.settingsMode = false;
 			this.settingsInitialTab = undefined;
@@ -3906,6 +3922,10 @@ export class SemanticSearchView extends ItemView {
 	}
 
 	private closeDetailScreen(): void {
+		if (this.detailScreenKind === "document-ocr") {
+			this.openDetailScreen("documents");
+			return;
+		}
 		if (this.detailSettingsScrollTop !== null) {
 			const scrollTop = this.detailSettingsScrollTop;
 			this.openSettingsScreen({ tab: "general" });
@@ -3949,13 +3969,13 @@ export class SemanticSearchView extends ItemView {
 		});
 		setIcon(backBtn, "arrow-left");
 		backBtn.addEventListener("click", () => {
-			if (this.detailScreenKind === "documents" && this.documentScreen?.closeOcrSetup()) return;
 			this.closeDetailScreen();
 		});
 		const brandGroup = corners.createDiv({ cls: "semlink-search-brand-group" });
 		const titles = {
 			documents: documentLabel(),
 			ocr: t("settingsOcrModel"),
+			"document-ocr": t("settingsOcrModel"),
 			share: t("tabShare"),
 			usage: t("usageStatsEntry"),
 		};
@@ -3969,25 +3989,24 @@ export class SemanticSearchView extends ItemView {
 		});
 		setIcon(popoutButton, "picture-in-picture-2");
 		popoutButton.addEventListener("click", () => this.togglePopout());
-		const updateOcrHeading = (open: boolean): void => {
-			title.setText(open ? (getLang().startsWith("zh") ? "OCR 配置" : "OCR setup") : documentLabel());
-		};
 		if (this.detailScreenKind === "documents" && this.documentScreen) {
-			this.documentScreen.attach(this.messagesEl, updateOcrHeading);
+			this.documentScreen.attach(this.messagesEl);
 			return;
 		}
 		const host = this.messagesEl.createDiv({ cls: "semlink-search-welcome semlink-usage-screen" });
 		if (this.detailScreenKind === "documents") {
 			host.addClass("semlink-document-screen");
-			this.documentScreen = new DocumentScreen(this.app, host, this.plugin, updateOcrHeading);
-		} else if (this.detailScreenKind === "ocr") {
+			this.documentScreen = new DocumentScreen(this.app, host, this.plugin,
+				() => this.openDetailScreen("document-ocr"),
+				() => new LicenseModal(this.app, this.plugin).open());
+		} else if (this.detailScreenKind === "ocr" || this.detailScreenKind === "document-ocr") {
 			host.addClass("semlink-document-screen");
 			const setup = host.createDiv({ cls: "semlink-ocr-setup" });
 			const { settings } = this.plugin;
-			renderDocumentOcrSetup(setup, { ...DEFAULT_DOCUMENT_OPTIONS, ...settings.documentConverter }, settings.providers, async selection => {
+			renderDocumentOcrSetup(setup, readDocumentOptions(settings.documentConverter), settings.providers, async selection => {
 				await saveOcrSelection(this.plugin, selection);
 				if (setup.isConnected) this.closeDetailScreen();
-			});
+			}, this.detailScreenKind === "document-ocr");
 		} else if (this.detailScreenKind === "usage") {
 			host.addClass("semlink-statistics-screen");
 			renderUsageDashboard(host.createDiv({ cls: "semlink-usage-dashboard" }), this.plugin);
@@ -5895,7 +5914,7 @@ export class SemanticSearchView extends ItemView {
 			setSvgIcon(headerLogo, brandLogoOf(active.provider.name || active.provider.id).svg || llmIconSvg);
 			header.createSpan({
 				cls: "semlink-search-model-popup-title",
-				text: `${active.provider.name}: ${shortName(active.model.id)}`,
+				text: `${providerLabel(active.provider.name)}: ${shortName(active.model.id)}`,
 			});
 			if (active.model.contextWindow > 0) {
 				header.createSpan({ cls: "semlink-search-model-popup-ctx", text: formatContextWindow(active.model.contextWindow) });
@@ -6093,6 +6112,10 @@ export class SemanticSearchView extends ItemView {
 	}
 
 	private async openNote(notePath: string, preview: string, lineHint?: number): Promise<void> {
+		if (/^https?:\/\//i.test(notePath)) {
+			window.open(notePath, "_blank", "noopener,noreferrer");
+			return;
+		}
 		const file = this.vault.getAbstractFileByPath(notePath);
 		if (!(file instanceof TFile)) return;
 

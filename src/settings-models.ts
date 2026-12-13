@@ -1,3 +1,5 @@
+import { goHeaders, modelEndpoint, modelsUrl } from "./model-endpoints";
+import { providerLabel, providerRank, SERIES_FOLDER, compareProviders } from "./provider-display";
 // ========================================
 // Semlink - Settings: Models tab (provider list)
 // ========================================
@@ -7,10 +9,13 @@
 // provider" (catalog) and "Add a custom provider" flows. Providers support
 // fetching the model list from their own endpoint.
 
-import { App, Modal, Setting, ToggleComponent, requestUrl, setIcon } from "obsidian";
+import { App, Modal, Notice, Setting, ToggleComponent, requestUrl, setIcon } from "obsidian";
 import type SmartVaultPlugin from "../main";
 import type { ChatApiFormat, ChatModel, EmbeddingProvider, ModelProvider, SmartVaultSettings } from "./types";
-import { t } from "./i18n";
+import { getLang, t } from "./i18n";
+import { capabilities } from "./model-capabilities";
+import { presets, syncCatalogModels, serviceAddress } from "./plugin-catalog";
+import { collectedIcons } from "./collected-models";
 import { markDestructive } from "./ui-compat";
 
 // ──── Tab state (owned by SmartVaultSettingTab, survives re-renders) ────
@@ -179,15 +184,7 @@ export interface CatalogEntry {
  *  "/v1/chat/completions"，anthropic → "/v1/messages"）；wirePath "/" 表示
  *  Base URL 本身就是端点。与 chat-client 的 chatEndpoint 拼接规则一致。 */
 export function catalogEndpoint(entry: CatalogEntry): string {
-	const base = entry.baseUrl.replace(/\/+$/, "");
-	const path = entry.wirePath?.trim();
-	if (path === "/") return base;
-	if (path) return `${base}${path.startsWith("/") ? "" : "/"}${path}`;
-	// baseUrl 已带 /v1（portal.qwen.ai/v1）不重复补——与请求侧 v1Base
-	// 拼接规则同构（此前显示成 /v1/v1/… 的病根）
-	const op = entry.apiFormat === "anthropic" ? "/messages" : "/chat/completions";
-	const vb = base.endsWith("/v1") ? base : `${base}/v1`;
-	return `${vb}${op}`;
+	return modelEndpoint(entry.baseUrl, entry.wirePath, entry.apiFormat === "anthropic" ? "/v1/messages" : "/v1/chat/completions");
 }
 
 /**
@@ -201,7 +198,7 @@ export function catalogEndpoint(entry: CatalogEntry): string {
  * instead. Entries that need account-specific paths carry "{placeholder}"
  * segments the user fills in on creation.
  */
-export const CHAT_CATALOG: CatalogEntry[] = [
+export const CHAT_CATALOG: CatalogEntry[] = presets([
 	{
 		name: "OpenAI",
 		baseUrl: "https://api.openai.com",
@@ -1058,7 +1055,7 @@ export const CHAT_CATALOG: CatalogEntry[] = [
 
 		],
 	},
-];
+], false);
 
 // ──── Embedding provider catalog ────
 // 与对话目录（CHAT_CATALOG）刻意分开：这里只收录真实提供 embedding API 的
@@ -1066,7 +1063,7 @@ export const CHAT_CATALOG: CatalogEntry[] = [
 // 不在列。baseUrl 约定与 embedding-client 一致：POST {baseUrl}/v1/embeddings
 // （family 缺省按 siliconflow 处理，即通用 OpenAI 兼容路径）。模型为各家
 // 嵌入端点的代表款，价格/维度见 2026-09 OpenRouter 嵌入选型指南与各家文档。
-export const EMBEDDING_CATALOG: CatalogEntry[] = [
+export const EMBEDDING_CATALOG: CatalogEntry[] = presets([
 	{
 		name: "Siliconflow",
 		baseUrl: "https://api.siliconflow.cn",
@@ -1189,7 +1186,7 @@ export const EMBEDDING_CATALOG: CatalogEntry[] = [
 			{ id: "jina-embeddings-v4", contextWindow: 8192, priceIn: 0.02, kind: "embedding" },
 		],
 	},
-];
+], true);
 
 // ──── Fetch available models ────
 
@@ -1300,15 +1297,7 @@ const PROBE_ORDER: Array<"chat" | "embedding"> = ["chat", "embedding"];
  *  restarts through settings.modelKindCache. */
 const classifyCache = new Map<string, Map<string, ModelKind>>();
 
-/** `v1`-anchored base URL: keeps an existing version suffix instead of
- *  doubling it ("https://api.openai.com/v1" → same; "https://api.deepseek.com"
- *  → "https://api.deepseek.com/v1"). Versioned-non-v1 bases pass through too
- *  — BigModel/Z.AI coding plan ships `/api/coding/paas/v4`, and blindly
- *  appending `/v1` produced `.../v4/v1/models` → HTTP 404 on Test & Save
- *  (用户报障的 Z.AI Coding CN 连不上就是这个）。 */
-function v1Base(base: string): string {
-	return /\/v\d+$/.test(base) ? base : `${base}/v1`;
-}
+type ProbeRoutes = Pick<ModelProvider, "wirePath" | "embedPath">;
 
 /** Key 可用性裁决（用户报障 2026-11-13：Save&Test 通过但真聊 401——
  *  旧探测把「空 body POST 得到 400/422」当鉴权已过，可很多网关先校验
@@ -1319,16 +1308,14 @@ function v1Base(base: string): string {
  *  （400/404/「Model disabled.」——候选模型本身不可用，用户报障同日）
  *  = 不定，由调用方换候选重试。返回 null 表示网络层失败（无法判定）。 */
 async function probeChatRoute(
-	base: string,
+	url: string,
 	apiKey: string,
 	apiFormat: ChatApiFormat,
 	modelId: string,
 ): Promise<{ ok: boolean; definitive: boolean; message: string } | null> {
-	const suffix = apiFormat === "anthropic" ? "/v1/messages" : "/chat/completions";
-	const url = `${base}${suffix}`;
 	const headers: Record<string, string> = apiFormat === "anthropic"
 		? { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" }
-		: { Authorization: `Bearer ${apiKey}`, "content-type": "application/json" };
+		: { ...goHeaders(url), Authorization: `Bearer ${apiKey}`, "content-type": "application/json" };
 	const body = JSON.stringify({
 		model: modelId,
 		max_tokens: 1,
@@ -1360,16 +1347,15 @@ async function probeChatRoute(
  *  /embeddings 发最小请求（input 一个短串，成本 ≈ 几个 token）。判读
  *  与 probeChatRoute 相同：200 / 401·403 definitive / 其余不定。 */
 async function probeEmbeddingsRoute(
-	base: string,
+	url: string,
 	apiKey: string,
 	modelId: string,
 ): Promise<{ ok: boolean; definitive: boolean; message: string } | null> {
-	const url = `${base.replace(/\/+$/, "")}/embeddings`;
 	try {
 		const resp = await raceTimeout(requestUrl({
 			url,
 			method: "POST",
-			headers: { Authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
+			headers: { ...goHeaders(url), Authorization: `Bearer ${apiKey}`, "content-type": "application/json" },
 			body: JSON.stringify({ model: modelId, input: "hi" }),
 			throw: false,
 		}));
@@ -1396,15 +1382,13 @@ async function probeEmbeddingsRoute(
  *  「先 body 后鉴权」的网关 400 会假阳性，所以仅限没有探测模型的场合，
  *  且历史行为保留。 */
 async function probeChatRouteNoModel(
-	base: string,
+	url: string,
 	apiKey: string,
 	apiFormat: ChatApiFormat,
 ): Promise<{ ok: boolean; message: string } | null> {
-	const suffix = apiFormat === "anthropic" ? "/v1/messages" : "/chat/completions";
-	const url = `${base}${suffix}`;
 	const headers: Record<string, string> = apiFormat === "anthropic"
 		? { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" }
-		: { Authorization: `Bearer ${apiKey}`, "content-type": "application/json" };
+		: { ...goHeaders(url), Authorization: `Bearer ${apiKey}`, "content-type": "application/json" };
 	try {
 		const resp = await raceTimeout(requestUrl({ url, method: "POST", headers, body: "{}", throw: false }));
 		const status = resp?.status ?? 0;
@@ -1427,7 +1411,7 @@ export async function fetchModelIds(
 	apiKey: string,
 	apiFormat: ChatApiFormat,
 ): Promise<Array<{ id: string; contextWindow?: number }>> {
-	const url = `${v1Base(base)}/models`;
+	const url = modelsUrl(base);
 	const headers: Record<string, string> = apiFormat === "anthropic"
 		? { "x-api-key": apiKey, "anthropic-version": "2023-06-01" }
 		: apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
@@ -1470,9 +1454,10 @@ async function probeKind(
 	apiKey: string,
 	model: string,
 	kind: "chat" | "embedding",
+	routes: ProbeRoutes = {},
 ): Promise<boolean> {
-	const v1 = v1Base(base);
-	const url = kind === "chat" ? `${v1}/chat/completions` : `${v1}/embeddings`;
+	const url = kind === "chat" ? modelEndpoint(base, routes.wirePath, "/v1/chat/completions")
+		: modelEndpoint(base, routes.embedPath, "/v1/embeddings");
 	const body: unknown = kind === "chat"
 		? { model, messages: [{ role: "user", content: "hi" }], max_tokens: 1 }
 		: { model, input: "hi", encoding_format: "float" };
@@ -1480,7 +1465,7 @@ async function probeKind(
 		const resp = await raceTimeout(requestUrl({
 			url,
 			method: "POST",
-			headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+			headers: { ...goHeaders(url), Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
 			body: JSON.stringify(body),
 			throw: false,
 		}));
@@ -1508,11 +1493,12 @@ async function classifyModel(
 	base: string,
 	apiKey: string,
 	model: string,
+	routes: ProbeRoutes,
 ): Promise<ModelKind> {
 	const hinted = classifyById(model);
 	if (hinted !== null) return hinted;
 	for (const kind of PROBE_ORDER) {
-		if (await probeKind(base, apiKey, model, kind)) return kind;
+		if (await probeKind(base, apiKey, model, kind, routes)) return kind;
 	}
 	return "unknown";
 }
@@ -1550,6 +1536,7 @@ export async function fetchAvailableModels(
 	apiKey: string,
 	apiFormat: ChatApiFormat,
 	onProgress?: (done: number, total: number, model?: FetchedModel) => void,
+	routes: ProbeRoutes = {},
 ): Promise<FetchedModel[]> {
 	const base = (baseUrl || "").trim().replace(/\/+$/, "");
 	if (!base) throw new Error(t("fetchNeedsBaseUrl"));
@@ -1561,9 +1548,7 @@ export async function fetchAvailableModels(
 		models.forEach((m, i) => onProgress?.(i + 1, models.length, m));
 		return models;
 	}
-	// Cache keyed by base URL only (the model directory of an endpoint does
-	// not depend on the key, and keys must never be persisted).
-	const cacheKey = base;
+	const cacheKey = JSON.stringify([base, routes.wirePath, routes.embedPath]);
 	let cache = classifyCache.get(cacheKey);
 	if (!cache) {
 		cache = new Map();
@@ -1580,7 +1565,7 @@ export async function fetchAvailableModels(
 	await runPool(entries, 4, async (e) => {
 		let kind = cache.get(e.id);
 		if (!kind) {
-			kind = await classifyModel(base, apiKey, e.id);
+			kind = await classifyModel(base, apiKey, e.id, routes);
 			cache.set(e.id, kind);
 		}
 		const model: FetchedModel = {
@@ -1689,7 +1674,23 @@ class DeleteProviderModal extends Modal {
  *  Key 行显示「添加 API 密钥」ghost 钮，点击进本弹窗；已配置时铅笔也
  *  进本弹窗改 Key。输入后出现 Cancel + Test & Save（空输入只有 Close，
  *  Cherry 同款）；Test & Save = 落盘 + 连通性测试（反馈在 Key 节状态行）。 */
-class KeyModal extends Modal {
+export function openOcrKeyModal(app: App, provider: ModelProvider, model: string, save: () => Promise<void>): void {
+	new KeyModal(app, {
+		title: t("mtKeyModalTitle").replace("{name}", provider.name),
+		initial: provider.apiKey ?? "",
+		keysUrl: CHAT_CATALOG.find(entry => entry.name === provider.name)?.keysUrl,
+		onTest: async key => await probeChatRoute(
+			modelEndpoint(provider.apiBase, provider.wirePath, "/v1/chat/completions"), key, "openai", model,
+		) ?? { ok: false, message: t("mtDetectFail") },
+		onSubmit: key => {
+			provider.apiKey = key;
+			provider.curated = true;
+			void save().catch(error => new Notice(String(error)));
+		},
+	}).open();
+}
+
+export class KeyModal extends Modal {
 	/** 自绘 API 类型下拉的清理钩子（onOpen 注入，onClose 解绑文档监听）。 */
 	private disposeFmtPop: (() => void) | null = null;
 
@@ -1702,7 +1703,7 @@ class KeyModal extends Modal {
 			/** 连通性测试（弹窗内反馈；失败不落盘） */
 			onTest: (key: string) => Promise<{ ok: boolean; message: string }>;
 			/** 落盘回调：仅在测试通过后调用，写 live.apiKey 并触发行重渲染 */
-			onSubmit: (key: string, okMessage: string) => void;
+			onSubmit: (key: string, okMessage: string) => void | Promise<void>;
 			/** 高级选项初始值（API Type + 完整 Endpoint）——随弹窗渲染 */
 			adv?: { apiFormat: ChatApiFormat; endpoint: string };
 			/** API Type 变更：落盘并返回重算后的完整 Endpoint（弹窗内回显） */
@@ -1856,14 +1857,20 @@ class KeyModal extends Modal {
 			saveIcon.addClass("is-loading");
 			status.className = "semlink-mt-config-status";
 			status.setText(t("mtKeyTesting"));
-			const res = await this.opts.onTest(key);
+			let res: { ok: boolean; message: string };
+			try {
+				res = await this.opts.onTest(key);
+				if (!this.modalEl.isConnected) return;
+				if (res.ok) {
+					await this.opts.onSubmit(key, res.message);
+					this.close();
+					return;
+				}
+			} catch (error) {
+				res = { ok: false, message: String(error) };
+			}
 			setIcon(saveIcon, "check");
 			saveIcon.removeClass("is-loading");
-			if (res.ok) {
-				this.opts.onSubmit(key, res.message);
-				this.close();
-				return;
-			}
 			busy = false;
 			saveBtn.disabled = false;
 			cancelBtn.disabled = false;
@@ -1934,12 +1941,16 @@ export class SeriesPickModal extends Modal {
 			} else {
 				card.createDiv({ cls: "semlink-guide-provider-fallback", text: (v.name || "").trim().charAt(0).toUpperCase() || "?" });
 			}
-			card.createDiv({ cls: "semlink-guide-provider-name", text: v.name });
+			card.createDiv({ cls: "semlink-guide-provider-name", text: v.name === "OpenCode" ? (getLang().startsWith("zh") ? "OpenCode API（按量付费）" : "OpenCode API (pay as you go)")
+				: v.name === "OpenCode Go" ? (getLang().startsWith("zh") ? "OpenCode Go（订阅）" : "OpenCode Go (subscription)") : providerLabel(v.name) });
 			if (v.endpoint) {
+				const preset = CHAT_CATALOG.find(entry => entry.name === v.name);
+				const address = preset && catalogEndpoint(preset) === v.endpoint
+					? serviceAddress(v.endpoint) : v.endpoint;
 				card.createSpan({
 					cls: "semlink-guide-provider-endpoint",
-					text: v.endpoint,
-					attr: { title: v.endpoint },
+					text: address,
+					attr: { title: address },
 				});
 			}
 			const activate = (): void => {
@@ -1965,12 +1976,15 @@ export class SeriesPickModal extends Modal {
  *  qweencn，而图标键是 qwen）。 */
 const LOGO_ALIASES: Record<string, string> = {
 	qwencn: "qwen",
+	perplexityembeddings: "perplexity", iflytek: "spark", iflytekanthropic: "spark", iflytekspark: "spark",
+	fireworksai: "fireworks", togetherai: "together",
 };
 
 /** Look up an inline SVG logo for a provider by display name. */
 export function providerLogo(name: string): string | undefined {
 	const key = name.toLowerCase().replace(/[^a-z0-9]/g, "");
-	return PROVIDER_LOGOS[LOGO_ALIASES[key] ?? key];
+	const logo = LOGO_ALIASES[key] ?? key;
+	return collectedIcons[logo] ?? PROVIDER_LOGOS[logo];
 }
 
 /** Append the provider's brand logo to `target`, or a fallback circle with
@@ -2442,13 +2456,7 @@ function renderProviderCatalogGrid(
 	opts: { onCancel: () => void; onCreated: (provider: ModelProvider) => void },
 ): void {
 	const grid = containerEl.createDiv({ cls: "semlink-add-provider-grid" });
-	// Featured providers are pinned to the front in FEATURED_PROVIDERS order;
-	// Array#sort is stable, so the rest keep their catalog order.
-	const featuredRank = (name: string) => {
-		const i = FEATURED_PROVIDERS.indexOf(name);
-		return i === -1 ? FEATURED_PROVIDERS.length : i;
-	};
-	const ordered = [...CHAT_CATALOG].sort((a, b) => featuredRank(a.name) - featuredRank(b.name));
+	const ordered = [...CHAT_CATALOG].sort(compareProviders);
 	for (const entry of ordered) {
 		const card = grid.createDiv({ cls: "semlink-add-provider-card" });
 		if (FEATURED_PROVIDERS.includes(entry.name)) {
@@ -2461,12 +2469,12 @@ function renderProviderCatalogGrid(
 		} else {
 			card.createDiv({ cls: "semlink-add-provider-card-fallback", text: entry.name.charAt(0).toUpperCase() });
 		}
-		card.createDiv({ cls: "semlink-add-provider-card-name", text: entry.name });
-		// 右侧显示完整请求端点（Base URL + 协议路径），选之前能看清要连的是哪个
+		card.createDiv({ cls: "semlink-add-provider-card-name", text: providerLabel(entry.name) });
+		const address = serviceAddress(catalogEndpoint(entry));
 		card.createSpan({
 			cls: "semlink-add-provider-card-endpoint",
-			text: catalogEndpoint(entry),
-			attr: { title: catalogEndpoint(entry) },
+			text: address,
+			attr: { title: address },
 		});
 		card.addEventListener("click", () => void (async () => {
 			const provider: ModelProvider = {
@@ -2477,7 +2485,7 @@ function renderProviderCatalogGrid(
 				apiFormat: entry.apiFormat,
 				// 缺省关（用户拍板）：新实例默认停用，拨开总开关才启用
 				disabled: true,
-				...(entry.wirePath ? { wirePath: entry.wirePath } : {}),
+				embedPath: entry.embedPath, wirePath: entry.wirePath,
 				models: entry.models.map((m) => ({ ...m })),
 			};
 			plugin.settings.providers.push(provider);
@@ -2527,47 +2535,8 @@ function renderCustomCard(
 
 // ──── Main render ────
 
-const SERIES_FOLDER: Record<string, string> = {
-	"MiniMax": "MiniMax",
-	"MiniMax CN": "MiniMax",
-	"Z.AI": "Z.AI",
-	"Z.AI CN": "Z.AI",
-	"Z.AI Coding": "Z.AI",
-	"Z.AI Coding CN": "Z.AI",
-	"Moonshot": "Moonshot",
-	"Moonshot CN": "Moonshot",
-	"Kimi For Coding": "Moonshot",
-	"Qwen": "Qwen",
-	"Qwen CN": "Qwen",
-	"Qwen Token Plan": "Qwen",
-	"Xiaomi": "Xiaomi",
-	"Xiaomi Token Plan AMS": "Xiaomi",
-	"Xiaomi Token Plan CN": "Xiaomi",
-	"Xiaomi Token Plan SGP": "Xiaomi",
-};
-
-/** 市场占有率排名（未排名厂商按名称殿后，自定义供应商最后）。 */
-/** 默认排序（用户指定的 15 家顺序；未排名厂商按名称殿后，自定义供应商最后）。 */
-const MARKET_RANK: Record<string, number> = {
-	"OpenAI": 1,
-	"Anthropic": 2,
-	"Google": 3,
-	"Meta": 4,
-	"SpaceXAI": 5,
-	"OpenRouter": 6,
-	"Mistral": 7,
-	"DeepSeek": 8,
-	"Groq": 9,
-	"Qwen": 10,
-	"Z.AI": 11,
-	"MiniMax": 12,
-	"Moonshot": 13,
-	"Siliconflow": 14,
-	"Xiaomi": 15,
-};
-
 /** 引导页的供应商结构（与设置页同源）：系列文件夹聚合（Z.AI / MiniMax /
- *  Xiaomi 系，成员按排名排序、首位即文件夹图标）。排序只看市场排名——
+ *  Xiaomi 系，成员按排名排序、首位即文件夹图标）。排序只看目录顺序——
  *  是否已配置只影响绿点角标，不参与排序。 */
 export interface GuideProviderGroup {
 	/** 显示名：单供应商名或系列文件夹名（如 "Z.AI"）。 */
@@ -2581,7 +2550,7 @@ export interface GuideProviderGroup {
 export function buildGuideProviderGroups(plugin: SmartVaultPlugin): GuideProviderGroup[] {
 	const configuredOf = (name: string): boolean =>
 		plugin.settings.providers.some((x) => x.name === name && !!x.apiKey.trim());
-	const rank = (name: string): number => MARKET_RANK[name] ?? Number.MAX_SAFE_INTEGER;
+	const rank = providerRank;
 	const groups = new Map<string, string[]>();
 	const top: string[] = [];
 	for (const entry of CHAT_CATALOG) {
@@ -2603,7 +2572,7 @@ export function buildGuideProviderGroups(plugin: SmartVaultPlugin): GuideProvide
 	}
 	const groupRank = (g: GuideProviderGroup): number =>
 		g.members ? rank(g.members[0]) : rank(g.name);
-	// 排序只看市场排名：配置状态不参与（绿点角标已足够提示）
+	// 排序只看目录顺序：配置状态不参与（绿点角标已足够提示）
 	return items.sort((a, b) =>
 		groupRank(a) - groupRank(b)
 		|| a.name.localeCompare(b.name),
@@ -2611,7 +2580,7 @@ export function buildGuideProviderGroups(plugin: SmartVaultPlugin): GuideProvide
 }
 
 /** 嵌入流的供应商分组：与对话目录分开，扁平列出 EMBEDDING_CATALOG
- *  （不做系列合并——嵌入供应商本身就少），已配置 Key 的置顶逻辑同对话版。 */
+ *  （不做系列合并——嵌入供应商本身就少）。 */
 export function buildEmbeddingProviderGroups(plugin: SmartVaultPlugin): GuideProviderGroup[] {
 	const configuredOf = (name: string): boolean =>
 		plugin.settings.providers.some((x) => x.name === name && !!x.apiKey.trim());
@@ -2619,33 +2588,15 @@ export function buildEmbeddingProviderGroups(plugin: SmartVaultPlugin): GuidePro
 		name: entry.name,
 		configured: configuredOf(entry.name),
 	}));
-	// 已配置的在前，其余按目录顺序
-	return items.sort((a, b) => Number(b.configured) - Number(a.configured));
+	return items.sort(compareProviders);
 }
 
-/** 实例模型清单跟随目录精选：目录条目对应的已添加实例，其模型列表在
- *  添加时从旧目录拷贝，目录精选收缩后仍是旧快照——加载时用目录清单
- *  覆盖，同时保留用户已拨过的 enabled 开关（id 仍存在时）。用户手工
- *  通过"获取模型"拉取的清单（curated）同样被覆盖为目录精选。 */
-export function syncCatalogModels(settings: SmartVaultSettings): void {
-	for (const p of settings.providers) {
-		const entry = CHAT_CATALOG.find((e) => e.name === p.name);
-		if (!entry) continue; // 自定义供应商不归目录管
-		const prev = new Map(p.models.map((m) => [m.id, m]));
-		const mirrored = entry.models.map((m) => {
-			const old = prev.get(m.id);
-			return old ? { ...m, enabled: old.enabled } : { ...m };
-		});
-		// 镜像是整体替换清单——嵌入模型不归对话目录管，必须原样保留
-		// （否则嵌入引导配好的模型在下次加载时被冲掉）。
-		const embeddings = p.models.filter((m) => (m.kind ?? "chat") === "embedding");
-		if (embeddings.length > 0) {
-			const mirroredIds = new Set(mirrored.map((m) => m.id));
-			p.models = [...mirrored, ...embeddings.filter((m) => !mirroredIds.has(m.id))];
-		} else {
-			p.models = mirrored;
-		}
-	}
+// Existing providers are user-owned. Only missing IDs on matching endpoints are appended.
+for (const chat of CHAT_CATALOG) {
+	const embed = EMBEDDING_CATALOG.find(e => e.name === chat.name && e.baseUrl === chat.baseUrl);
+	if (!embed) continue;
+	chat.embedPath = embed.embedPath;
+	embed.wirePath = chat.wirePath;
 }
 
 /** 把嵌入目录的内置模型并进供应商实例（按 id 缺哪个补哪个，默认启用），
@@ -2675,6 +2626,64 @@ export function sanitizeProviderOrder(settings: SmartVaultSettings): void {
 	if (pruned.length !== order.length) settings.providerOrder = pruned;
 }
 
+// Semlink website model catalog (model-card.js and catalog.js).
+const catalogGlyphs: Record<string, string> = {
+	Chat: "M6 4h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H9l-5 3V6a2 2 0 0 1 2-2z",
+	Image: "M4 4h16v16H4zM4 16l5-5 4 4 2-2 5 5M15 9h.01",
+	Video: "M3 6h13v12H3zM16 10l5-3v10l-5-3",
+	VideoInput: "M6 6h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2zM15 10l5-3v10l-5-3",
+	Speech: "M4 4h16v12H9l-5 4zM8 9h8m-8 3h5",
+	Embeddings: "M4 4h3v3H4zM17 4h3v3h-3zM4 17h3v3H4zM17 17h3v3h-3zM10 10h4v4h-4z",
+	Rerank: "M5 20V4m-3 3 3-3 3 3m3 1h10m-10 4h7m-7 4h4",
+	Transcription: "M7 4h10v7a5 5 0 0 1-10 0zM4 11a8 8 0 0 0 16 0m-8 8v3",
+	Audio: "M3 12h3m3-5v10m3-14v18m3-14v10m3-5h3",
+	File: "M7 4h7l5 5v9a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM14 4v5h5M8.5 12h7M8.5 16h5",
+};
+
+const capabilityIcons: Record<string, [string, string, string]> = {
+	chat: ["Chat", "对话", "Chat"],
+	image: ["Image", "图片输入", "Image input"],
+	audio: ["Audio", "音频输入", "Audio input"],
+	video: ["VideoInput", "视频输入", "Video input"],
+	file: ["File", "文件输入", "File input"],
+	embedding: ["Embeddings", "嵌入", "Embedding"],
+	rerank: ["Rerank", "重排序", "Reranking"],
+	tts: ["Speech", "语音合成", "Speech synthesis"],
+	asr: ["Transcription", "语音识别", "Speech recognition"],
+	generateImage: ["Image", "图片生成", "Image generation"],
+	generateVideo: ["Video", "视频生成", "Video generation"],
+};
+
+function modelAbilityKeys(provider: string, model: ChatModel): string[] {
+	const kind = model.kind ?? "chat";
+	const primary = kind === "image" ? "generateImage" : kind === "video" ? "generateVideo" : kind;
+	return [...new Set([primary, ...(capabilities[provider + "/" + model.id] ?? [])])]
+		.filter(key => Object.prototype.hasOwnProperty.call(capabilityIcons, key));
+}
+
+function abilityLabel(key: string): string {
+	return capabilityIcons[key][getLang().startsWith("zh") ? 1 : 2];
+}
+
+function renderAbility(host: HTMLElement, key: string): void {
+	const [icon] = capabilityIcons[key];
+	const item = host.createSpan({ cls: "semlink-mt-capability", attr: { role: "img", "aria-label": abilityLabel(key) } });
+	const d = catalogGlyphs[icon];
+	if (!d) {
+		setIcon(item, icon);
+		return;
+	}
+	const svg = item.createSvg("svg", { attr: {
+		viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.6",
+		"stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true",
+	} });
+	svg.createSvg("path", { attr: { d } });
+}
+
+function renderModelCapabilities(host: HTMLElement, provider: string, model: ChatModel): void {
+	for (const key of modelAbilityKeys(provider, model)) renderAbility(host, key);
+}
+
 export function renderModelsTab(
 	plugin: SmartVaultPlugin,
 	containerEl: HTMLElement,
@@ -2684,6 +2693,7 @@ export function renderModelsTab(
 	// rAF/滚动绑定宿主文档的窗口：嵌入屏在弹窗里时主窗 rAF 会被遮挡节流。
 	const viewWin = containerEl.ownerDocument?.defaultView ?? window;
 	const providers = plugin.settings.providers;
+	if (syncCatalogModels(providers, CHAT_CATALOG)) void plugin.saveSettings();
 	const st = state as {
 		selected?: string;
 		search?: string;
@@ -2717,7 +2727,7 @@ export function renderModelsTab(
 			apiBase: entry.baseUrl,
 			apiKey: "",
 			apiFormat: entry.apiFormat,
-			...(entry.wirePath ? { wirePath: entry.wirePath } : {}),
+			embedPath: entry.embedPath, wirePath: entry.wirePath,
 			models: entry.models.map((m) => ({ ...m })),
 		};
 		providers.push(provider);
@@ -2727,11 +2737,11 @@ export function renderModelsTab(
 
 	// ── 合并视图：全部内置目录条目 + 自定义供应商 ──
 	// 排序：手动顺序（拖动滑块后持久化的 providerOrder）优先，
-	// 未登记的按市场排名、再按名称殿后。
+	// 未登记的按目录顺序、再按名称殿后。
 	const manualOrder = plugin.settings.providerOrder ?? [];
 	const orderIdx = (name: string): number => {
 		const i = manualOrder.indexOf(name);
-		return i === -1 ? manualOrder.length + 100000 + (MARKET_RANK[name] ?? 9999) : i;
+		return i === -1 ? manualOrder.length + 100000 + providerRank(name) : i;
 	};
 	type Row = {
 		key: string;
@@ -2756,7 +2766,7 @@ export function renderModelsTab(
 		});
 	}
 	for (const p of providers) {
-		if (rows.some((r) => r.name === p.name)) continue;
+		if (rows.some((r) => r.live === p)) continue;
 		rows.push({
 			key: `custom:${p.id}`,
 			name: p.name,
@@ -2781,12 +2791,7 @@ export function renderModelsTab(
 		if (r.live) {
 			const base = (r.live.apiBase ?? "").trim().replace(/\/+$/, "");
 			const f = r.live.apiFormat ?? "openai";
-			const wire = r.live.wirePath?.trim();
-			if (wire === "/") return base;
-			if (wire) return `${base}${wire.startsWith("/") ? "" : "/"}${wire}`;
-			const op = f === "anthropic" ? "/messages" : "/chat/completions";
-			const vb = base.endsWith("/v1") ? base : `${base}/v1`;
-			return `${vb}${op}`;
+			return modelEndpoint(base, r.live.wirePath, f === "anthropic" ? "/v1/messages" : "/v1/chat/completions");
 		}
 		const entry = CHAT_CATALOG.find((e) => e.name === r.name);
 		return entry ? catalogEndpoint(entry) : "";
@@ -2846,17 +2851,13 @@ export function renderModelsTab(
 		st.selected = rows[0]?.key ?? "";
 	}
 
-	// A provider is on once configured and at least one model is enabled.
-	const isProviderOn = (r: Row): boolean => {
-		const live = r.live;
-		return !!(live && (live.apiKey?.trim() || live.noAuth) && live.models.some(model => model.enabled === true));
-	};
+	const hasProviderKey = (row: Row): boolean => !!row.live?.apiKey?.trim();
 	const updateProviderDot = (row: HTMLElement, enabled: boolean): void => {
 		const dot = row.querySelector(".semlink-mt-provider-dot");
 		if (!enabled) {
 			dot?.remove();
 		} else if (!dot) {
-			row.createSpan({ cls: "semlink-mt-provider-dot", attr: { role: "img", "aria-label": t("mtEnabled") } });
+			row.createSpan({ cls: "semlink-mt-provider-dot", attr: { role: "img", "aria-label": t("credentialConfigured") } });
 		}
 	};
 
@@ -3006,8 +3007,8 @@ export function renderModelsTab(
 		const logo = row.createDiv({ cls: "semlink-mt-provider-logo" });
 		appendProviderLogo(logo, r.live?.icon || r.name, "semlink-mt-logo-svg");
 		const info = row.createDiv({ cls: "semlink-mt-provider-info" });
-		info.createDiv({ cls: "semlink-mt-provider-name", text: r.name });
-		updateProviderDot(row, isProviderOn(r));
+		info.createDiv({ cls: "semlink-mt-provider-name", text: providerLabel(r.name) });
+		updateProviderDot(row, hasProviderKey(r));
 	};
 
 	// 系列组行（用户拍板"不要文件夹"）：整组渲染为单行，点击弹选型窗
@@ -3066,8 +3067,8 @@ export function renderModelsTab(
 			appendProviderLogo(logo, hottest.name, "semlink-mt-logo-svg");
 		}
 		const info = row.createDiv({ cls: "semlink-mt-provider-info" });
-		info.createDiv({ cls: "semlink-mt-provider-name", text: node.name });
-		updateProviderDot(row, node.members.some(isProviderOn));
+		info.createDiv({ cls: "semlink-mt-provider-name", text: providerLabel(node.name) });
+		updateProviderDot(row, node.members.some(hasProviderKey));
 		const openPicker = (): void => {
 			// 已配置过接入源的系列（用户拍板）：点行直接进详情，不再弹
 			// 选型窗——选中成员存在 live 实例（接入源已落定）即直进；
@@ -3080,7 +3081,7 @@ export function renderModelsTab(
 				return;
 			}
 			new SeriesPickModal(plugin.app, {
-				title: node.name,
+				title: providerLabel(node.name),
 				current: current?.name ?? "",
 				variants: node.members.map((m) => ({ name: m.name, endpoint: rowEndpoint(m) })),
 				onPick: (name) => {
@@ -3130,16 +3131,18 @@ export function renderModelsTab(
 	const renderProviderList = (): void => {
 		list.empty();
 		const q = (st.providerSearch ?? "").trim().toLowerCase();
+		const matchesProvider = (name: string) =>
+			name.toLowerCase().includes(q) || providerLabel(name).toLowerCase().includes(q);
 		for (const item of items) {
 			if (item.node) {
 				const hit =
 					!q ||
-					item.node.name.toLowerCase().includes(q) ||
-					item.node.members.some((m) => m.name.toLowerCase().includes(q));
+					matchesProvider(item.node.name) ||
+					item.node.members.some((m) => matchesProvider(m.name));
 				if (!hit) continue;
 				renderGroupRow(item.node);
 			} else if (item.row) {
-				if (q && !item.row.name.toLowerCase().includes(q)) continue;
+				if (q && !matchesProvider(item.row.name)) continue;
 				renderProviderRow(list, item.row);
 			}
 		}
@@ -3151,6 +3154,8 @@ export function renderModelsTab(
 	});
 	// 底部添加（Cherry 式通栏描边钮）
 	const addRow = left.createDiv({ cls: "semlink-mt-add-row" });
+	addRow.createEl("button", { cls: "semlink-mt-add semlink-btn-ghost", text: t("catalogTitle") })
+		.addEventListener("click", () => window.open("https://getsemlink.com/models/", "_blank", "noopener,noreferrer"));
 	const addBtn = addRow.createEl("button", {
 		cls: "semlink-mt-add semlink-btn-ghost",
 		text: "＋ " + t("addProvider"),
@@ -3186,7 +3191,7 @@ export function renderModelsTab(
 		const group = nodeMap.get(row.folder);
 		const rowEl = list.querySelector<HTMLElement>(`[data-key="${group?.key ?? row.key}"]`);
 		if (!rowEl) return;
-		updateProviderDot(rowEl, group ? group.members.some(isProviderOn) : isProviderOn(row));
+		updateProviderDot(rowEl, group ? group.members.some(hasProviderKey) : hasProviderKey(row));
 	};
 
 	/** 落实目录条目实例（首次配置 Key/开关/加模型时）；模型清单已带。 */
@@ -3256,12 +3261,8 @@ export function renderModelsTab(
 		const fullEndpoint = (): string => {
 			const base = curApiBase();
 			const f = curApiFormat();
-			const wire = sel.live?.wirePath?.trim();
-			if (wire === "/") return base;
-			if (wire) return `${base}${wire.startsWith("/") ? "" : "/"}${wire}`;
-			const op = f === "anthropic" ? "/messages" : "/chat/completions";
-			const vb = base.endsWith("/v1") ? base : `${base}/v1`;
-			return `${vb}${op}`;
+			const wire = (sel.live ? sel.live.wirePath : catalogEntry?.wirePath)?.trim();
+			return modelEndpoint(base, wire, chatDefaultPath(f));
 		};
 
 		// ── 头部：名称 + 总开关。原竖点菜单（清除/删除）移除（用户拍板
@@ -3282,13 +3283,8 @@ export function renderModelsTab(
 		const seriesGroup = sel.folder ? nodes.find((n) => n.key === sel.folder) : undefined;
 		head.createSpan({
 			cls: "semlink-mt-config-name",
-			text: seriesGroup ? seriesGroup.name : sel.name,
+			text: providerLabel(seriesGroup?.name ?? sel.name),
 		});
-		// 头部总开关已撤（用户拍板"去掉右上角的开关按钮"）：供应商启停
-		// 改为派生态——配置 Key + 至少开一个模型即 On（列表徽标同步此
-		// 语义），把模型全关即关。请求侧（chat-client/web-search）不再读
-		// disabled 标志，落库的旧标志自然失效。
-
 		// ── Endpoint 节（系列供应商专属，用户拍板"在 API Key 上面增加一个
 		// Endpoint，点击出现弹窗选择"）：显示当前成员的完整端点，点击弹
 		// 选型窗切换成员（切换 = 选中同组另一行并重建配置栏）。 ──
@@ -3305,12 +3301,12 @@ export function renderModelsTab(
 				const epHead = epRow.createDiv({ cls: "semlink-mt-config-ephead" });
 				epHead.createDiv({ cls: "semlink-mt-config-label", text: t("mtEndpointLabel") });
 				// 右侧显示当前接入源成员（供应商）名称（用户拍板）
-				epHead.createSpan({ cls: "semlink-mt-config-epmember", text: sel.name });
+				epHead.createSpan({ cls: "semlink-mt-config-epmember", text: providerLabel(sel.name) });
 				const epChev = epHead.createDiv({ cls: "semlink-mt-config-epchev" });
 				setIcon(epChev, "chevron-right");
 				const openPicker = (): void => {
 					new SeriesPickModal(plugin.app, {
-						title: groupNode.name,
+						title: providerLabel(groupNode.name),
 						current: sel.name,
 						variants: groupNode.members.map((m) => ({ name: m.name, endpoint: rowEndpoint(m) })),
 						onPick: (name) => {
@@ -3350,6 +3346,7 @@ export function renderModelsTab(
 			): Promise<{ ok: boolean; message: string }> => {
 				const base = live.apiBase.trim().replace(/\/+$/, "");
 				const format = live.apiFormat ?? "openai";
+				const chatUrl = fullEndpoint();
 				// 在线模型列表：只作 chat 探测候选（公开 /models 不做鉴权，
 				// 不能作为通过依据——「Save&Test 通过但真聊 401」第一通道）。
 				let fetchedIds: string[] = [];
@@ -3364,7 +3361,7 @@ export function renderModelsTab(
 				// 是嵌入，chat 探测只会打到随机模型。
 				if (chatCurated.length === 0 && embedCurated.length > 0) {
 					for (const modelId of embedCurated.slice(0, 3)) {
-						const probe = await probeEmbeddingsRoute(base, key, modelId);
+						const probe = await probeEmbeddingsRoute(modelEndpoint(base, live.embedPath, "/v1/embeddings"), key, modelId);
 						if (!probe) return { ok: false, message: `${t("mtDetectFail")} · 0` };
 						if (probe.definitive) return probe;
 						// 不定（模型不可用等）→ 试下一个嵌入模型
@@ -3373,14 +3370,17 @@ export function renderModelsTab(
 				}
 				// chat 候选：配置的 chat 模型优先（端点+用途都保证），在线列表
 				// 补充（禁用/不适用模型由 definitive 标记跳过、换下一个）。
-				const candidates = [...new Set([...chatCurated, ...fetchedIds])].slice(0, 5);
+				const isGo = chatUrl === "https://opencode.ai/inference/go/openai/v1/chat/completions";
+				// Go 目录含限定客户端的免费模型、决策和嵌入模型。只用当前订阅内的对话 ID。
+				const goChats = chatCurated.filter(id => !id.endsWith("-free") && (!fetchedIds.length || fetchedIds.includes(id)));
+				const candidates = [...new Set(isGo ? goChats : [...chatCurated, ...fetchedIds])].slice(0, 5);
 				if (candidates.length === 0) {
-					const probe = await probeChatRouteNoModel(base, key, format);
+					const probe = await probeChatRouteNoModel(chatUrl, key, format);
 					return probe ?? { ok: false, message: `${t("mtDetectFail")} · 0` };
 				}
 				let last = "";
 				for (const modelId of candidates) {
-					const probe = await probeChatRoute(base, key, format, modelId);
+					const probe = await probeChatRoute(chatUrl, key, format, modelId);
 					if (!probe) return { ok: false, message: `${t("mtDetectFail")} · 0` };
 					if (probe.ok) {
 						return {
@@ -3569,6 +3569,10 @@ export function renderModelsTab(
 				},
 			}).open();
 		});
+		const filters = modelSection.createDiv({ cls: "semlink-ability-filters", attr: {
+			role: "group", "aria-label": getLang().startsWith("zh") ? "模型能力" : "Model capabilities",
+		} });
+		let selectedAbility = "";
 		// 模型行列表：卡即滚动容器，行贴卡边，行间 hairline 由 .semlink-card 生成
 		const rh = modelSection.createDiv({ cls: "semlink-mt-rows semlink-card semlink-mt-rows-card" });
 		rowsHost = rh;
@@ -3577,9 +3581,7 @@ export function renderModelsTab(
 		let detachRowsScroll: (() => void) | null = null;
 
 		const updateCount = (): void => {
-			// Keep the model count and provider status in sync.
 			chip.setText(String(sel.models.length));
-			syncProviderDot(sel);
 		};
 
 		const renderRows = (): void => {
@@ -3589,9 +3591,33 @@ export function renderModelsTab(
 			// 携带模型在全量清单里的原始下标：搜索过滤后拖拽重排仍按全量
 			// 顺序计算插入位置。列表顺序只按原有（拖拽/目录）顺序，不做
 			// "启用置顶"：开关某个模型后行位置稳定，不会跳到最上面。
-			const shown = sel.models
-				.map((m, i) => ({ m, i }))
+			const matches = sel.models.map((m, i) => ({ m, i, keys: modelAbilityKeys(sel.name, m) }))
 				.filter(({ m }) => !q || m.id.toLowerCase().includes(q));
+			const counts = new Map<string, number>();
+			for (const { keys } of matches) {
+				for (const key of keys) counts.set(key, (counts.get(key) ?? 0) + 1);
+			}
+			if (!counts.has(selectedAbility)) selectedAbility = "";
+			filters.empty();
+			for (const key of ["", ...Object.keys(capabilityIcons)]) {
+				const count = key ? counts.get(key) : matches.length;
+				if (!count) continue;
+				const label = key ? abilityLabel(key) : getLang().startsWith("zh") ? "全部" : "All";
+				const button = filters.createEl("button", { attr: {
+					type: "button", title: label, "aria-label": label + " " + count,
+					"aria-pressed": String(selectedAbility === key),
+				} });
+				if (key) renderAbility(button, key);
+				else button.createSpan({ text: label });
+				button.createSpan({ text: String(count) });
+				button.addEventListener("click", () => {
+					selectedAbility = key;
+					rh.scrollTop = 0;
+					renderRows();
+					filters.querySelector<HTMLButtonElement>('[aria-pressed="true"]')?.focus({ preventScroll: true });
+				});
+			}
+			const shown = selectedAbility ? matches.filter(({ keys }) => keys.includes(selectedAbility)) : matches;
 			// 保留滚动位置：empty() 的瞬间内容高度清零，浏览器会把 scrollTop
 			// 钳制到 0，重建后就会“自动滚回顶部”。
 			const keepScroll = rh.scrollTop;
@@ -3619,6 +3645,11 @@ export function renderModelsTab(
 			// 分帧渲染：每帧 ~60 行。超大目录（OpenRouter 470+）一次性同步构建
 			// 会把渲染卡死/刷白；分帧让首屏立即可见。单行构建异常只跳过该行
 			// 并打印错误，不会把整个列表刷成空白。
+			const excludeCatalogId = (id: string): void => {
+				if (!sel.live || !catalogEntry?.models.some(model => model.id === id)) return;
+				const excluded = sel.live.excludedCatalogModels ??= [];
+				if (!excluded.includes(id)) excluded.push(id);
+			};
 			const buildRow = (m: ChatModel, i: number): HTMLElement => {
 				// 关态行挂 is-off：内容淡化（开关钮保持可读），就地翻类不重渲染
 				const row = createDiv({ cls: `semlink-mt-model ${m.enabled === true ? "is-on" : "is-off"}` });
@@ -3631,6 +3662,7 @@ export function renderModelsTab(
 						initial: { id: m.id, contextWindow: m.contextWindow },
 						existingIds: sel.models.filter((x) => x !== m).map((x) => x.id),
 						onSubmit: (id, contextWindow) => {
+							if (m.id !== id) excludeCatalogId(m.id);
 							m.id = id;
 							m.contextWindow = contextWindow;
 							void plugin.saveSettings();
@@ -3639,7 +3671,10 @@ export function renderModelsTab(
 						onDelete: () => {
 							const arr = sel.models;
 							const idx = arr.indexOf(m);
-							if (idx !== -1) arr.splice(idx, 1);
+							if (idx !== -1) {
+								excludeCatalogId(m.id);
+								arr.splice(idx, 1);
+							}
 							void plugin.saveSettings();
 							renderRows();
 							updateCount();
@@ -3691,8 +3726,9 @@ export function renderModelsTab(
 				const info = row.createDiv({ cls: "semlink-mt-model-info" });
 				const nameEl = info.createDiv({ cls: "semlink-mt-model-name" });
 				nameEl.createSpan({ cls: "semlink-mt-model-name-text", text: m.id });
-				const ctx = info.createDiv({ cls: "semlink-mt-model-ctx", text: fmtCtx(m.contextWindow) });
-				if (!m.contextWindow || m.contextWindow <= 0) ctx.addClass("semlink-hidden");
+				const ctx = info.createDiv({ cls: "semlink-mt-model-ctx" });
+				ctx.createSpan({ cls: "semlink-mt-context-size", text: fmtCtx(m.contextWindow) });
+				renderModelCapabilities(ctx, sel.name, m);
 				const toggleWrap = row.createDiv({ cls: "semlink-mt-model-toggle" });
 				const toggle = new ToggleComponent(toggleWrap).setValue(m.enabled === true);
 				// 未配置 Key 也允许开启：先把清单勾好，填 Key 后立即可用。

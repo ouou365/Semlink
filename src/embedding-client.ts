@@ -1,3 +1,4 @@
+import { modelEndpoint } from "./model-endpoints";
 // ========================================
 // Semlink - SiliconFlow Embedding Client
 // ========================================
@@ -226,9 +227,7 @@ export class EmbeddingClient {
 
 private async callSiliconFlowApi(input: string[]): Promise<EmbeddingResponse> {
 		const params: RequestUrlParam = {
-			url: this.embedPath
-				? `${this.apiBase}${this.embedPath}`
-				: `${this.apiBase}/v1/embeddings`,
+			url: modelEndpoint(this.apiBase, this.embedPath, "/v1/embeddings"),
 			method: "POST",
 			headers: {
 				"Authorization": `Bearer ${this.apiKey}`,

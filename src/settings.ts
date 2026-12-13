@@ -1,3 +1,6 @@
+import { searchIcons } from "./search-icons";
+import { searchProviders } from "./web-search";
+import { providerLabel } from "./provider-display";
 // ========================================
 // Semlink - Settings Tab
 // ========================================
@@ -9,20 +12,19 @@ import type { McpClientServer, SmartVaultSettings } from "./types";
 import { activeEmbeddingProvider } from "./types";
 import { AddFeishuBotModal } from "./feishu-bot-modal";
 import { startFeishuRegister, type FeishuScanHandle } from "./feishu-auth";
-import { EMPTY_MODELS_TAB_STATE, renderModelsTab, type ModelsTabState } from "./settings-models";
+import { EMPTY_MODELS_TAB_STATE, KeyModal, renderModelsTab, type ModelsTabState } from "./settings-models";
 import { LicenseModal, LicenseInfoModal } from "./license-modal";
 import { LANGUAGES, t } from "./i18n";
 import { ConfirmModal } from "./confirm-modal";
 import { rerenderSettingsTab, showSliderValue } from "./ui-compat";
-import { DEFAULT_DOCUMENT_OPTIONS } from "./document-options";
-import { ocrProviders, saveOcrSelection, type OcrSelection } from "./document-ocr-setup";
+import { LOCAL_OCR_MODEL, LOCAL_OCR_PROVIDER, readDocumentOptions } from "./document-options";
 import { documentLabel } from "./document-screen";
 import { debugLog } from "./log";
 
 type SettingsTab = "general" | "model" | "embedding" | "link" | "bot";
 export type { SettingsTab };
 export type SettingsDetail = "documents" | "usage" | "ocr";
-type EmbeddedSettingsOptions = { tab?: SettingsTab; openFeature?: (feature: SettingsDetail) => void };
+type EmbeddedSettingsOptions = { tab?: SettingsTab; openModelGuide?: (kind: "chat" | "embed") => void; openFeature?: (feature: SettingsDetail) => void };
 
 /** 折叠体展开后把新增内容滚进可视区：头行刚被点击必然可见，用户看到
  *  「没反应」往往是因为内容全在折叠线以下——只补滚溢出滚动容器底缘的
@@ -281,21 +283,52 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 	private renderWebSearchTab(panelEl: HTMLElement): void {
 		const heading = panelEl.createDiv({ cls: "semlink-card-title semlink-link-group-heading" });
 		heading.createSpan({ text: t("settingsWebSearch") });
-		const button = heading.createEl("button", {
-			cls: "semlink-btn-ghost semlink-btn-white semlink-link-group-action semlink-link-group-icon-action",
-			attr: { type: "button", "aria-label": t("manageModels") },
-		});
-		setIcon(button, "plus");
-		button.addEventListener("click", () => this.setTab("model"));
-		const card = panelEl.createDiv({ cls: "semlink-card semlink-guide-row-card" });
-		const row = card.createDiv({ cls: "semlink-row" });
-		setIcon(row.createSpan({ cls: "semlink-row-glyph", attr: { "aria-hidden": "true" } }), "globe");
-		const label = row.createDiv({ cls: "semlink-row-label" });
-		label.createDiv({ cls: "semlink-row-title", text: "DeepSeek" });
-		label.createDiv({
-			cls: "semlink-row-desc",
-			text: t(this.plugin.webSearch.available() ? "credentialConfigured" : "credentialMissing"),
-		});
+		const card = panelEl.createDiv({ cls: "semlink-card semlink-guide-row-card semlink-web-search-card" });
+		const { webSearch, settings } = this.plugin;
+		for (const provider of searchProviders) {
+			const row = card.createDiv({ cls: "semlink-row" });
+			row.createSpan({ cls: "semlink-row-glyph" }).createEl("img", {
+				attr: { src: searchIcons[provider], alt: "", width: "18", height: "18" },
+			});
+			const label = row.createDiv({ cls: "semlink-row-label" });
+			label.createDiv({ cls: "semlink-row-title", text: provider });
+			const controls = row.createDiv({ cls: "semlink-row-control" });
+			const edit = controls.createEl("button", { cls: "clickable-icon", attr: { type: "button", "aria-label": provider + " · " + t("apiKey") } });
+			edit.addClass("semlink-search-key");
+			setIcon(edit, "key-round");
+			const toggle = new ToggleComponent(controls);
+			toggle.toggleEl.setAttribute("aria-label", provider);
+			const refresh = () => {
+				const bound = Boolean(webSearch.key(provider));
+				edit.toggleClass("is-bound", bound);
+				edit.setAttribute("aria-label", [provider, t("apiKey"), t(bound ? "credentialConfigured" : "credentialMissing")].join(" · "));
+				toggle.setValue(webSearch.enabled(provider));
+			};
+			const update = async (changes: { enabled?: boolean; apiKey?: string }) => {
+				settings.webSearchProviders ??= {};
+				settings.webSearchProviders[provider] = { ...settings.webSearchProviders[provider], ...changes };
+				await this.plugin.saveSettings();
+				refresh();
+			};
+			const configure = (enable: boolean) => {
+				const initial = webSearch.key(provider);
+				new KeyModal(this.app, {
+					title: t("mtKeyModalTitle").replace("{name}", provider),
+					initial,
+					onTest: key => webSearch.testKey(provider, key),
+					onSubmit: key => update({
+						...(key !== initial ? { apiKey: key } : {}),
+						...(enable ? { enabled: true } : {}),
+					}),
+				}).open();
+			};
+			edit.onclick = () => configure(false);
+			toggle.onChange(async value => {
+				if (value && !webSearch.key(provider)) { refresh(); configure(true); }
+				else await update({enabled:value});
+			});
+			refresh();
+		}
 	}
 
 	/** 通用页的上手清单：对话模型 / 嵌入模型 / 首次问答 / 解锁，四项状态
@@ -329,7 +362,7 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 
 	private renderAdvancedFeatures(panelEl: HTMLElement): void {
 		const advanced = panelEl.createEl("section");
-		advanced.createEl("h3", { cls: "semlink-card-title", text: t("settingsAdvancedFeatures") });
+		advanced.createDiv({ cls: "semlink-card-title", text: t("settingsAdvancedFeatures"), attr: { role: "heading", "aria-level": "3" } });
 		const card = advanced.createDiv({ cls: "semlink-card semlink-guide-row-card semlink-advanced-features" });
 		this.renderLicenseRow(card);
 		const entries = [
@@ -351,18 +384,37 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 
 	private renderModelPreferences(panelEl: HTMLElement): void {
 		const section = panelEl.createEl("section");
-		section.createEl("h3", { cls: "semlink-card-title", text: t("settingsDefaultModels") });
+		section.createDiv({ cls: "semlink-card-title", text: t("settingsDefaultModels"), attr: { role: "heading", "aria-level": "3" } });
 		const card = section.createDiv({ cls: "semlink-card semlink-guide-row-card semlink-model-preferences" });
-		const addDropdown = (title: string, icon: string) => {
+		const active = this.plugin.chatClient.getActiveModel();
+		const { ocrProvider, ocrModel } = readDocumentOptions(this.plugin.settings.documentConverter);
+		const embedding = this.embeddingModelDetails();
+		const local = ocrProvider === LOCAL_OCR_PROVIDER;
+		const entries = [
+			{ kind: "chat", title: t("settingsChatModel"), icon: "bot", value: active?.model.id ?? "—" },
+			{ kind: "embed", title: t("ragSemantic"), icon: "database", value: embedding?.model ?? "—" },
+			{ kind: "ocr", title: t("settingsOcrModel"), icon: "scan-text",
+				value: local ? LOCAL_OCR_MODEL : ocrProvider && ocrModel ? ocrModel : t("settingsOcrOff"), },
+		] as const;
+		for (const { kind, title, icon, value } of entries) {
 			const row = card.createDiv({ cls: "semlink-row" });
 			setIcon(row.createSpan({ cls: "semlink-row-glyph", attr: { "aria-hidden": "true" } }), icon);
-			row.createDiv({ cls: "semlink-row-label" }).createDiv({ cls: "semlink-row-title", text: title });
-			return this.createGeneralDropdown(row, title);
-		};
-
-		this.renderChatModelPicker(addDropdown(t("settingsChatModel"), "bot"));
-		this.renderEmbeddingModelPicker(addDropdown(t("ragSemantic"), "database"));
-		this.renderOcrModelPicker(addDropdown(t("settingsOcrModel"), "scan-text"));
+			const label = row.createDiv({ cls: "semlink-row-label" });
+			label.createDiv({ cls: "semlink-row-title", text: title });
+			label.createDiv({ cls: "semlink-row-desc semlink-model-detail-name", text: value });
+			const button = row.createDiv({ cls: "semlink-row-control" }).createEl("button", {
+				cls: "semlink-btn-ghost semlink-btn-white",
+				text: t("configure"),
+				attr: { type: "button", "aria-label": t("configure") + " · " + title },
+			});
+			const open = () => {
+				if (kind === "ocr") return this.openSettingsDetail("ocr");
+				if (this.embeddedOptions?.openModelGuide) return this.embeddedOptions.openModelGuide(kind);
+				(this.app as unknown as { setting: { close(): void } }).setting.close();
+				void this.plugin.openSetupGuide(kind);
+			};
+			button.addEventListener("click", open);
+		}
 	}
 
 	private createGeneralDropdown(row: HTMLElement, label: string): DropdownComponent {
@@ -372,112 +424,6 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 		const glyph = control.createSpan({ cls: "semlink-general-dropdown-icon", attr: { "aria-hidden": "true" } });
 		setIcon(glyph, "chevrons-up-down");
 		return dropdown;
-	}
-
-	private bindModelPicker(
-		dropdown: DropdownComponent,
-		current: string,
-		select: (key: string) => boolean | Promise<boolean>,
-	): void {
-		dropdown.setValue(current);
-		dropdown.onChange(async key => {
-			dropdown.setDisabled(true);
-			try {
-				if (await select(key)) current = key;
-			} catch (error) {
-				debugLog("[Semlink] Could not save model selection", error);
-				new Notice(t("saveFailed"));
-			} finally {
-				dropdown.setValue(current).setDisabled(false);
-			}
-		});
-	}
-
-	private addModelPickerPlaceholder(dropdown: DropdownComponent): void {
-		dropdown.addOption("", "—");
-		dropdown.selectEl.options[0].disabled = true;
-	}
-
-	private renderChatModelPicker(dropdown: DropdownComponent): void {
-		const client = this.plugin.chatClient;
-		const providers = client.getModelOptions();
-		const active = client.getActiveModel();
-		if (!active) this.addModelPickerPlaceholder(dropdown);
-		for (const provider of providers) {
-			for (const model of provider.models) {
-				dropdown.addOption(`${provider.providerId}/${model.id}`, `${model.id} · ${provider.providerName}`);
-			}
-		}
-		if (!providers.length) dropdown.addOption("manage", t("manageModels"));
-		this.bindModelPicker(dropdown, active ? `${active.provider.id}/${active.model.id}` : "", key => {
-			if (key === "manage") {
-				this.setTab("model");
-				return false;
-			}
-			const separator = key.indexOf("/");
-			return client.setActiveModel(key.slice(0, separator), key.slice(separator + 1));
-		});
-	}
-
-	private renderEmbeddingModelPicker(dropdown: DropdownComponent): void {
-		const settings = this.plugin.settings;
-		const provider = activeEmbeddingProvider(settings);
-		const choices = new Map<string, string>();
-		for (const item of settings.providers) {
-			if (item.disabled || !item.apiBase.trim() || !item.apiKey.trim()) continue;
-			for (const model of item.models) {
-				if (model.kind !== "embedding" || model.enabled !== true) continue;
-				choices.set(`${item.id}::${model.id}`, `${model.id} · ${item.name}`);
-			}
-		}
-		const active = `${provider.id}::${provider.model}`;
-		const current = choices.has(active) ? active : "";
-		if (!current) this.addModelPickerPlaceholder(dropdown);
-		for (const [key, label] of choices) dropdown.addOption(key, label);
-		if (!choices.size) dropdown.addOption("manage", t("manageModels"));
-		this.bindModelPicker(dropdown, current, async key => {
-			if (key === "manage") {
-				this.setTab("model");
-				return false;
-			}
-			await this.plugin.applyEmbeddingModelKey(key);
-			return true;
-		});
-	}
-
-	private renderOcrModelPicker(dropdown: DropdownComponent): void {
-		const settings = this.plugin.settings;
-		const { ocrProvider, ocrModel } = { ...DEFAULT_DOCUMENT_OPTIONS, ...settings.documentConverter };
-		const choices = new Map<string, OcrSelection>();
-		const addModel = (providerId: string, modelId: string, label: string) => {
-			const key = `${providerId}/${modelId}`;
-			choices.set(key, { ocrProvider: providerId, ocrModel: modelId });
-			dropdown.addOption(key, label);
-		};
-		dropdown.addOption("", t("settingsOcrOff"));
-		for (const provider of ocrProviders(settings.providers)) {
-			for (const model of provider.models) {
-				if ((model.kind ?? "chat") === "chat" && model.enabled !== false) {
-					addModel(provider.id, model.id, `${model.id} · ${provider.name}`);
-				}
-			}
-		}
-		const current = ocrProvider && ocrModel ? `${ocrProvider}/${ocrModel}` : "";
-		if (current && !choices.has(current)) {
-			const name = settings.providers.find(item => item.id === ocrProvider)?.name ?? ocrProvider;
-			addModel(ocrProvider, ocrModel, `${ocrModel} · ${name}`);
-		}
-		dropdown.addOption("setup", `${t("ragSetup")}…`);
-		this.bindModelPicker(dropdown, current, async key => {
-			if (key === "setup") {
-				this.openSettingsDetail("ocr");
-				return false;
-			}
-			const selection = key ? choices.get(key) : { ocrProvider: "", ocrModel: "" };
-			if (!selection) return false;
-			await saveOcrSelection(this.plugin, selection);
-			return true;
-		});
 	}
 
 	private openSettingsDetail(detail: SettingsDetail): void {
@@ -1023,7 +969,7 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 		};
 	}
 
-	private embeddingModelSummary(): string | undefined {
+	private embeddingModelDetails(): { model: string; provider: string; providerId: string } | undefined {
 		// 配置了 Key 且带有嵌入模型的供应商 → 当前生效的模型/供应商
 		const embeddingProviders = this.plugin.settings.providers.filter(
 			(p) => !!p.apiKey.trim() && p.models.some((m) => (m.kind ?? "chat") === "embedding"),
@@ -1036,7 +982,7 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 			(m) => (m.kind ?? "chat") === "embedding" && m.id === keyMid,
 		);
 
-		if (configuredProvider && configuredModel) return `${configuredModel.id} · ${configuredProvider.name}`;
+		if (configuredProvider && configuredModel) return { model: configuredModel.id, provider: configuredProvider.name, providerId: configuredProvider.id };
 		return undefined;
 	}
 
@@ -1056,9 +1002,10 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 		const modelRow = configCard.createDiv({ cls: "semlink-row" });
 		const modelLabel = modelRow.createDiv({ cls: "semlink-row-label" });
 		modelLabel.createDiv({ cls: "semlink-row-title", text: t("ragSemantic") });
+		const embedding = this.embeddingModelDetails();
 		modelLabel.createDiv({
 			cls: "semlink-row-desc",
-			text: this.embeddingModelSummary() ?? t("ragSemanticHint"),
+			text: embedding ? `${embedding.model} · ${providerLabel(embedding.provider)}` : t("ragSemanticHint"),
 		});
 		const modelBtn = modelRow.createDiv({ cls: "semlink-row-control" }).createEl("button", {
 			// 白色普通钮（用户拍板）：不再按配置态切换 primary/secondary
@@ -1236,27 +1183,19 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 			return controls;
 		};
 
-		// 1) 主行：图标槽（accent 淡染底）+ 右下角状态点 + 名称 + 状态 pill
-		//    + desc（失败时展示 mcpLastError 原因）+ 启停开关。
+		const statusIcon = (row: HTMLElement, icon: string, active: boolean, error: string | null) => {
+			const state = active ? "is-running" : error ? "is-error" : "is-stopped";
+			const slot = row.createDiv({ cls: "semlink-mcp-icon " + state });
+			setIcon(slot.createSpan({ cls: "semlink-mcp-icon-img" }), icon);
+			const label = active ? t("mcpRunning") : error || t("mcpStopped");
+			slot.createSpan({ cls: "semlink-mcp-dot", attr: { role: "img", "aria-label": label } });
+			if (state === "is-error") slot.title = label;
+		};
 		const mainRow = card.createDiv({ cls: "semlink-row semlink-mcp-row-main" });
-		const iconSlot = mainRow.createDiv({
-			cls: `semlink-mcp-icon ${running ? "is-running" : errored ? "is-error" : "is-stopped"}`,
-		});
-		setIcon(iconSlot.createSpan({ cls: "semlink-mcp-icon-img" }), "semlink-logo");
-		iconSlot.createSpan({ cls: "semlink-mcp-dot" });
+		statusIcon(mainRow, "semlink-logo", running, errored ? lastError : null);
 		const mainLabel = mainRow.createDiv({ cls: "semlink-row-label" });
 		const nameLine = mainLabel.createDiv({ cls: "semlink-mcp-name-line" });
 		nameLine.createSpan({ cls: "semlink-row-title semlink-mcp-name", text: "semlink" });
-		nameLine.createSpan({
-			cls: `semlink-mcp-pill ${running ? "is-running" : errored ? "is-error" : "is-stopped"}`,
-			text: running ? t("mcpRunning") : errored ? t("mcpStatusError") : t("mcpStopped"),
-		});
-		// desc 即地址（用户拍板"参照 semlink-debug 只留名称、地址、开关"；
-		// 失败时仍优先展示原因）
-		mainLabel.createDiv({
-			cls: "semlink-row-desc semlink-mcp-url",
-			text: errored && lastError ? lastError : mcpUrl,
-		});
 		new ToggleComponent(addServerControls(mainRow, "semlink", mcpUrl, this.plugin.settings.mcpApiKey))
 			.setValue(running)
 			.onChange(async (v) => {
@@ -1270,23 +1209,10 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 
 		const debugRunning = !!this.plugin.debugMcpServer;
 		const dRow = card.createDiv({ cls: "semlink-row semlink-mcp-row-main" });
-		// 图标/结构完全对齐内置 semlink 卡（用户拍板"semlink-debug 的样式
-		// 也修复回来"）：accent 淡染底（去 is-neutral）+ 名称/pill + desc
-		// 即地址（去掉 ask·reload 尾巴，窄栏不再折行）
-		const dIcon = dRow.createDiv({ cls: `semlink-mcp-icon ${debugRunning ? "is-running" : "is-stopped"}` });
-		setIcon(dIcon.createSpan({ cls: "semlink-mcp-icon-img" }), "bug");
-		dIcon.createSpan({ cls: "semlink-mcp-dot" });
+		statusIcon(dRow, "bug", debugRunning, this.plugin.settings.debugMcpEnabled ? this.plugin.debugMcpLastError : null);
 		const dLabel = dRow.createDiv({ cls: "semlink-row-label" });
 		const dNameLine = dLabel.createDiv({ cls: "semlink-mcp-name-line" });
 		dNameLine.createSpan({ cls: "semlink-row-title semlink-mcp-name", text: "semlink-debug" });
-		dNameLine.createSpan({
-			cls: `semlink-mcp-pill ${debugRunning ? "is-running" : "is-stopped"}`,
-			text: debugRunning ? t("mcpRunning") : t("mcpStopped"),
-		});
-		dLabel.createDiv({
-			cls: "semlink-row-desc semlink-mcp-url",
-			text: debugUrl,
-		});
 		new ToggleComponent(addServerControls(dRow, "semlink-debug", debugUrl))
 			.setValue(this.plugin.settings.debugMcpEnabled === true)
 			.onChange(async (v) => {
@@ -1313,10 +1239,6 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 				const extPill = extNameLine.createSpan({
 					cls: `semlink-mcp-pill ${s.enabled ? "is-on" : "is-off"}`,
 					text: t(s.enabled ? "mcpStatusEnabled" : "mcpStatusDisabled"),
-				});
-				extLabel.createDiv({
-					cls: "semlink-row-desc",
-					text: s.type === "stdio" ? `${t("mcpTypeLocal")} · ${s.command}` : (s.url ?? ""),
 				});
 				new ToggleComponent(row.createDiv({ cls: "semlink-row-control" }))
 					.setValue(s.enabled)
@@ -1891,7 +1813,7 @@ class BuiltInMcpConfigModal extends Modal {
 		footer.createEl("button", { cls: "semlink-btn-ghost", text: t("cancel"), attr: { type: "button" } })
 			.addEventListener("click", () => this.close());
 		const save = footer.createEl("button", { cls: "semlink-btn-primary", text: t("editorSave"), attr: { type: "submit" } });
-		form.addEventListener("submit", async (event) => {
+		const submit = async (event: Event): Promise<void> => {
 			event.preventDefault();
 			if (save.disabled) return;
 			const raw = portInput.value.trim();
@@ -1912,7 +1834,8 @@ class BuiltInMcpConfigModal extends Modal {
 			} finally {
 				save.disabled = false;
 			}
-		});
+		};
+		form.addEventListener("submit", event => void submit(event));
 	}
 
 	private async saveConfig(port: number, apiKey?: string): Promise<void> {

@@ -191,11 +191,12 @@ export const TOOL_SPECS: ToolSpec[] = [
 	{
 		name: "web_search",
 		description:
-			"Web search (DeepSeek hosted API): search the PUBLIC web for facts beyond the vault — current events, external docs, anything the notes cannot answer. Returns ranked cards (title, site, date, authority, URL, summary). Supports site:, -site: and quoted syntax; ori_question should carry the user's original phrasing to sharpen intent. Only registered when a DeepSeek provider with an API key is configured.",
+			"Search the public web using an enabled provider and return ranked links and excerpts.",
 		parameters: {
 			type: "object",
 			properties: {
-				query: { type: "string", description: "Search query (1-128 chars; supports site:, -site:, \"quotes\")" },
+				query: { type: "string", description: "Web search query" },
+				provider: { type: "string", description: "Optional enabled provider name; omit to use the first enabled provider." },
 				count: { type: "number", description: "Result count 1-10 (default 8)" },
 				ori_question: { type: "string", description: "The user's original question phrasing (optional, improves intent)" },
 				need_content: { type: "boolean", description: "Include clipped page body instead of summary (default false)" },
@@ -227,7 +228,7 @@ export interface ToolCoreDeps {
 	 *  不注册——可用性由是否存在带 Key 的 DeepSeek 供应商决定（见
 	 *  web-search.ts 的 available()）。 */
 	web?: {
-		search(query: string, count: number, oriQuestion: string | null, needContent: boolean): Promise<string>;
+		search(query: string, count: number, oriQuestion: string | null, needContent: boolean, provider?: string, cite?: (url: string) => number | null): Promise<string>;
 	} | null;
 	/** MCP 自省（服务端配置 + 外部服务器清单，密钥脱敏）。缺省/null 时
 	 *  mcp_info 返回不可用文案（工具本体无条件注册）。 */
@@ -347,7 +348,7 @@ export class ToolCore {
 	}
 
 	/** 按名称执行工具；永远返回文本（错误也文本化）。 */
-	async execute(name: string, args: Record<string, unknown>, scope?: string[]): Promise<string> {
+	async execute(name: string, args: Record<string, unknown>, scope?: string[], citeWeb?: (url: string) => number): Promise<string> {
 		// 旧会话兼容：历史上下文里模型可能仍按旧名调用，映射到新工具（不对外声明）
 		const legacy: Record<string, string> = {
 			search_notes: "search",
@@ -369,6 +370,8 @@ export class ToolCore {
 		const scopeNorm = this.normalizeScope(scope);
 		try {
 			switch (name) {
+				case "web_search":
+					return this.deps.web ? (await this.deps.web.search(String(a.query ?? ""), Number(a.count) || 8, String(a.ori_question ?? ""), a.need_content === true, typeof a.provider === "string" ? a.provider : undefined, citeWeb)).slice(0, this.maxChars) : "Error: web search unavailable";
 				case "search":
 					return await this.search(String(a.query ?? ""), Number(a.limit) || 10, a.path as string | undefined, Number(a.alpha) || 0.5, exclude, scopeNorm);
 				case "keyword":

@@ -1,3 +1,4 @@
+import { providerLabel } from "./provider-display";
 // ========================================
 // Semlink - Chat Models Modal
 // ========================================
@@ -33,7 +34,7 @@ export class ChatModelsModal extends Modal {
 		const { contentEl } = this;
 		contentEl.empty();
 
-		this.setTitle(`${t("chatModels")} — ${this.provider.name}`);
+		this.setTitle(`${t("chatModels")} — ${providerLabel(this.provider.name)}`);
 
 		const models = this.provider.models;
 

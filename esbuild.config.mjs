@@ -54,8 +54,32 @@ const buildOptions = {
 	},
 };
 
+const bundleLocalOcrWorker = {
+	name: "local-ocr-worker",
+	setup(build) {
+		build.onResolve({ filter: /^semlink:local-ocr-worker$/ }, () => ({ path: "local-ocr", namespace: "semlink-worker" }));
+		build.onLoad({ filter: /.*/, namespace: "semlink-worker" }, async () => {
+			const worker = await esbuild.build({
+				entryPoints: ["src/document-ocr-local.worker.ts"],
+				bundle: true,
+				platform: "browser",
+				format: "iife",
+				target: "es2022",
+				minify: true,
+				write: false,
+				external: ["fs", "path"],
+				alias: { "onnxruntime-web": "onnxruntime-web/wasm" },
+				define: { "import.meta.url": '"file:///semlink-virtual/local-ocr.js"' },
+				metafile: true,
+			});
+			return { contents: worker.outputFiles[0].text, loader: "text", watchFiles: Object.keys(worker.metafile.inputs) };
+		});
+	},
+};
+
 const desktopOptions = {
 	...buildOptions,
+	plugins: [bundleLocalOcrWorker],
 	// JSZip can use Electron's native setImmediate. Its old browser fallback
 	// creates script elements, as does the browser branch of the Promise shim.
 	alias: { setimmediate: "node:timers" },

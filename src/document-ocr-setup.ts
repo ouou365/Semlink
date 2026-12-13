@@ -1,8 +1,9 @@
+import { providerLabel, compareProviders } from "./provider-display";
 import { setIcon } from "obsidian";
-import { t } from "./i18n";
+import { getLang, t } from "./i18n";
 import { renderIntro, renderStepper } from "./onboarding";
 import { brandLogoOf, CHAT_CATALOG, fetchModelIds, setSvgIcon, type CatalogEntry } from "./settings-models";
-import { DEFAULT_DOCUMENT_OPTIONS, type DocumentOptions } from "./document-options";
+import { LOCAL_OCR_MODEL, LOCAL_OCR_PROVIDER, localOcrLabel, readDocumentOptions, type DocumentOptions } from "./document-options";
 import type { ModelProvider, SmartVaultSettings } from "./types";
 
 export type OcrSelection = Pick<DocumentOptions, "ocrProvider" | "ocrModel">;
@@ -14,7 +15,7 @@ export async function saveOcrSelection(
 ): Promise<void> {
 	const { settings } = plugin;
 	const previous = settings.documentConverter;
-	const next = { ...DEFAULT_DOCUMENT_OPTIONS, ...previous, ...selection };
+	const next = { ...readDocumentOptions(previous), ...selection };
 	settings.documentConverter = next;
 	try {
 		await plugin.saveSettings();
@@ -34,6 +35,7 @@ export function renderDocumentOcrSetup(
 	current: OcrSelection,
 	providers: ModelProvider[],
 	save: (selection: OcrSelection) => Promise<void>,
+	remoteOnly = false,
 ): void {
 	renderIntro(root, "ocr");
 	const flow = root.createDiv({ cls: "semlink-ocr-flow" });
@@ -75,25 +77,35 @@ export function renderDocumentOcrSetup(
 				const logo = custom ? undefined : brandLogoOf(name).svg;
 				if (logo) setSvgIcon(button.createSpan({ cls: "semlink-guide-card-logo" }), logo);
 				else button.createSpan({ cls: "semlink-guide-provider-fallback", text: custom ? "＋" : name.slice(0, 1) });
-				button.createSpan({ cls: "semlink-guide-provider-name", text: name });
+				button.createSpan({ cls: "semlink-guide-provider-name", text: providerLabel(name) });
 				button.addEventListener("click", onClick);
 			};
-			const existing = providers.filter(p => p.apiFormat === "openai" && !p.disabled);
-			existing.sort((a, b) => Number(b.id === current.ocrProvider) - Number(a.id === current.ocrProvider));
-			for (const provider of existing) {
-				const name = provider.name;
-				const entry = fallbacks.find(item => item.name === name);
-				addCard(name, () => choose(entry, provider), provider.id === current.ocrProvider);
+			const error = body.createDiv({ cls: "semlink-guide-error", attr: { role: "alert" } });
+			if (!remoteOnly) {
+				const local = grid.createEl("button", {
+					cls: "semlink-guide-provider-card",
+					attr: { type: "button", "aria-pressed": String(current.ocrProvider === LOCAL_OCR_PROVIDER) },
+				});
+				local.toggleClass("is-current", current.ocrProvider === LOCAL_OCR_PROVIDER);
+				setIcon(local.createSpan({ cls: "semlink-guide-card-logo", attr: { "aria-hidden": "true" } }), "scan-text");
+				local.createSpan({ cls: "semlink-guide-provider-name", text: localOcrLabel(getLang()) });
+				local.addEventListener("click", () => void submit(local, error, { ocrProvider: LOCAL_OCR_PROVIDER, ocrModel: LOCAL_OCR_MODEL }));
 			}
+			const existing = providers.filter(p => p.apiFormat === "openai" && !p.disabled);
+			const choices = existing.map(provider => ({
+				name: provider.name,
+				select: () => choose(fallbacks.find(entry => entry.name === provider.name), provider),
+				selected: provider.id === current.ocrProvider,
+			}));
 			for (const entry of fallbacks) {
 				if (!providers.some(provider => provider.name === entry.name && provider.apiFormat === "openai")) {
-					addCard(entry.name, () => choose(entry));
+					choices.push({ name: entry.name, select: () => choose(entry), selected: false });
 				}
 			}
+			for (const choice of choices.sort(compareProviders)) addCard(choice.name, choice.select, choice.selected);
 			addCard(t("customProvider"), () => choose(), false, true);
 			if (current.ocrProvider) {
 				const off = body.createEl("button", { cls: "semlink-guide-save semlink-guide-secondary", text: t("settingsOcrOff"), attr: { type: "button" } });
-				const error = body.createDiv({ cls: "semlink-guide-error", attr: { role: "alert" } });
 				off.addEventListener("click", () => void submit(off, error, { ocrProvider: "", ocrModel: "" }));
 			}
 			return;
@@ -152,11 +164,8 @@ export function renderDocumentOcrSetup(
 			const updateAuth = (): void => { key.disabled = noAuth.checked; };
 			noAuth.addEventListener("change", updateAuth);
 			updateAuth();
-			const manual = body.createEl("button", { cls: "semlink-guide-secondary semlink-guide-save", text: t("customModel"), attr: { type: "button" } });
-			manual.hidden = true;
-			manual.addEventListener("click", () => show(3));
-			form.addEventListener("input", () => { error.empty(); manual.hidden = true; });
-			form.addEventListener("submit", async event => {
+			form.addEventListener("input", () => error.empty());
+			const submit = async (event: Event): Promise<void> => {
 				event.preventDefault();
 				if (next.disabled) return;
 				const endpoint = base.value.trim().replace(/\/+$/, "");
@@ -191,13 +200,21 @@ export function renderDocumentOcrSetup(
 				} catch (cause) {
 					if (!form.isConnected) return;
 					const message = cause instanceof Error ? cause.message : String(cause);
-					error.setText(message);
-					manual.hidden = /\bHTTP (401|403)\b/.test(message);
+					if (/\bHTTP (401|403)\b/.test(message)) {
+						error.setText(message);
+					} else {
+						show(3);
+						root.querySelector<HTMLElement>(".semlink-ocr-form")?.createDiv({
+							cls: "semlink-ocr-setup-hint",
+							text: t("guideFetchFailed").replace("{err}", message) + " · " + t("guideFetchManualHint"),
+						});
+					}
 				} finally {
 					next.disabled = false;
 					next.setText(t("guideNext"));
 				}
-			});
+			};
+			form.addEventListener("submit", event => void submit(event));
 			return;
 		}
 

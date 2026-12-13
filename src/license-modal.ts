@@ -65,6 +65,7 @@ export class LicenseModal extends Modal {
 				t("upgradeBenefitHistory"),
 				t("upgradeBenefitOrganize"),
 				t("upgradeBenefitUsage"),
+				t("upgradeBenefitOcr"),
 			]) {
 				const row = benefits.createDiv({ cls: "semlink-license-benefit-row" });
 				setIcon(row.createSpan({ cls: "semlink-upgrade-check" }), "check");

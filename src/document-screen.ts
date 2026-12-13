@@ -1,8 +1,10 @@
-import { App, MarkdownView, Notice, setIcon, type TFile } from "obsidian";
+import { runDocumentQueue } from "./document-queue";
+import { openOcrKeyModal } from "./settings-models";
+import type { createLocalDocumentOcr } from "./document-ocr-local";
+import { App, MarkdownView, Modal, Notice, setIcon, type TFile } from "obsidian";
 import { getLang, t } from "./i18n";
-import { DEFAULT_DOCUMENT_OPTIONS, renderDocumentOptions } from "./document-options";
-import { renderDocumentOcrSetup } from "./document-ocr-setup";
-import { createDocumentOcr, documentFolder, ensureDocumentFolder, saveDocumentImage, validateDocumentOptions } from "./document-output";
+import { LOCAL_OCR_PROVIDER, localOcrLabel, maxParallelFiles, readDocumentOptions, renderDocumentOptions } from "./document-options";
+import { createDocumentOcr, documentFolder, ensureDocumentFolder, documentOcrWaiter, saveDocumentImage, validateDocumentOptions } from "./document-output";
 import type { SmartVaultSettings } from "./types";
 
 import pdfIcon from "./document-icons/pdf.svg";
@@ -31,27 +33,19 @@ export function documentLabel(): string {
 /** Embedded in the view, sharing the usage page's navigation and layout. */
 export class DocumentScreen {
 	private acceptDrop?: (event: DragEvent) => boolean;
-	private ocrSetup?: HTMLElement;
+	private closeOptions?: () => void;
+	private refreshOcrTrigger?: () => void;
 	private releasePausedConversion?: () => void;
 
-	attach(parent: HTMLElement, onOcrSetupChange: (open: boolean) => void): void {
+	attach(parent: HTMLElement): void {
 		parent.appendChild(this.contentEl);
-		this.onOcrSetupChange = onOcrSetupChange;
-		onOcrSetupChange(!!this.ocrSetup);
+		this.refreshOcrTrigger?.();
 	}
 
 	dispose(): void {
+		this.closeOptions?.();
 		this.releasePausedConversion?.();
 		this.acceptDrop = undefined;
-	}
-
-	closeOcrSetup(): boolean {
-		if (!this.ocrSetup) return false;
-		this.ocrSetup.remove();
-		this.ocrSetup = undefined;
-		this.contentEl.removeClass("is-ocr-setup");
-		this.onOcrSetupChange?.(false);
-		return true;
 	}
 
 	handleDrop(event: DragEvent): boolean {
@@ -61,8 +55,9 @@ export class DocumentScreen {
 	constructor(
 		private app: App,
 		private contentEl: HTMLElement,
-		private plugin: { settings: SmartVaultSettings; saveSettings(): Promise<void> },
-		private onOcrSetupChange?: (open: boolean) => void,
+		private plugin: { settings: SmartVaultSettings; licenseManager: { isPro(): boolean }; saveSettings(): Promise<void> },
+		private openOcrSetup: () => void,
+		private openUpgrade: () => void,
 	) {
 		this.render();
 	}
@@ -71,7 +66,7 @@ export class DocumentScreen {
 		const lang = getLang();
 		const zh = lang.startsWith("zh");
 		const { contentEl, plugin } = this;
-		const readOptions = () => ({ ...DEFAULT_DOCUMENT_OPTIONS, ...plugin.settings.documentConverter });
+		const readOptions = () => readDocumentOptions(plugin.settings.documentConverter);
 		const input = contentEl.createEl("input", { attr: { type: "file", accept: ".txt,.docx,.ppt,.pptx,.pdf", multiple: "" } });
 		input.hidden = true;
 		const dropzone = contentEl.createEl("button", { cls: "semlink-document-dropzone", attr: { type: "button" } });
@@ -95,31 +90,135 @@ export class DocumentScreen {
 		const buttonLabel = convertButton.createSpan({ text: convertLabel });
 		convertButton.disabled = true;
 		let pendingSettingsSave = Promise.resolve();
-		const settingsPanel = renderDocumentOptions(this.app, contentEl, readOptions(), plugin.settings.providers, async changes => {
-			const previous = readOptions();
-			const next = { ...previous, ...changes };
-			if (changes.outputFolder !== undefined) documentFolder(next.outputFolder);
-			if (changes.attachmentFolder !== undefined) documentFolder(next.attachmentFolder);
-			plugin.settings.documentConverter = next;
-			const persist = pendingSettingsSave.then(async () => {
-				await plugin.saveSettings();
-			}).catch((error: unknown) => {
-				if (plugin.settings.documentConverter === next) plugin.settings.documentConverter = previous;
-				throw error instanceof Error ? error : new Error(String(error));
+		const optionsRow = contentEl.createDiv({ cls: "semlink-document-option-triggers" });
+		convertButton.before(optionsRow);
+		let openOptions: AbortController | undefined;
+		let optionsPanel: HTMLElement | undefined;
+		let activeTrigger: HTMLButtonElement | undefined;
+		const collapseOptions = () => {
+			openOptions?.abort();
+			openOptions = undefined;
+			activeTrigger?.setAttribute("aria-expanded", "false");
+			activeTrigger = undefined;
+			optionsPanel?.remove();
+			optionsPanel = undefined;
+		};
+		this.closeOptions = collapseOptions;
+		const openOptionsPanel = (optionsButton: HTMLButtonElement, section: "conversion" | "ocr") => {
+			const sameTrigger = activeTrigger === optionsButton;
+			collapseOptions();
+			if (sameTrigger) return;
+			const doc = contentEl.ownerDocument;
+			const win = doc.defaultView;
+			if (!win) return;
+			activeTrigger = optionsButton;
+			const lifecycle = openOptions = new AbortController();
+			const panel = optionsPanel = doc.body.createDiv({
+				cls: "semlink-document-options-panel",
+				attr: { role: "region", "aria-labelledby": optionsButton.id, tabindex: "-1" },
 			});
-			pendingSettingsSave = persist.catch(() => {});
-			await persist;
-		}, apply => {
-			if (this.ocrSetup) return;
-			const setup = contentEl.createDiv({ cls: "semlink-ocr-setup" });
-			this.ocrSetup = setup;
-			contentEl.addClass("is-ocr-setup");
-			this.onOcrSetupChange?.(true);
-			renderDocumentOcrSetup(setup, readOptions(), plugin.settings.providers, async selection => {
-				await apply(selection);
-				if (this.ocrSetup === setup) this.closeOcrSetup();
+			const tip = doc.body.createDiv({ cls: "semlink-document-options-tip", attr: { "aria-hidden": "true" } });
+			lifecycle.signal.addEventListener("abort", () => tip.remove(), { once: true });
+			const reposition = () => {
+				if (!optionsButton.isConnected) {
+					collapseOptions();
+					return;
+				}
+				const anchor = optionsButton.getBoundingClientRect();
+				const width = Math.min(contentEl.getBoundingClientRect().width, 440, win.innerWidth - 16);
+				const above = Math.max(0, anchor.top - 14);
+				const below = Math.max(0, win.innerHeight - anchor.bottom - 14);
+				const opensUp = panel.scrollHeight > below && above > below;
+				const left = Math.max(8, Math.min(conversionTrigger.button.getBoundingClientRect().left, win.innerWidth - width - 8));
+				const tipCenter = Math.max(left + 16, Math.min(anchor.left + anchor.width / 2, left + width - 16));
+				panel.setCssProps({
+					left: `${left}px`,
+					width: `${width}px`,
+					top: opensUp ? "auto" : `${anchor.bottom + 6}px`,
+					bottom: opensUp ? `${win.innerHeight - anchor.top + 6}px` : "auto",
+					maxHeight: `${opensUp ? above : below}px`,
+				});
+				tip.toggleClass("is-below", opensUp);
+				tip.setCssProps({
+					left: `${tipCenter}px`,
+					top: opensUp ? "auto" : `${anchor.bottom + 6}px`,
+					bottom: opensUp ? `${win.innerHeight - anchor.top + 6}px` : "auto",
+				});
+			};
+			const observer = new MutationObserver(() => {
+				if (!optionsButton.isConnected) collapseOptions();
 			});
-		}, zh);
+			observer.observe(doc.body, { childList: true, subtree: true });
+			lifecycle.signal.addEventListener("abort", () => observer.disconnect(), { once: true });
+			win.addEventListener("resize", reposition, { signal: lifecycle.signal });
+			doc.addEventListener("scroll", event => {
+				if (event.target !== panel && event.target instanceof Node && !panel.contains(event.target)) reposition();
+			}, { capture: true, signal: lifecycle.signal });
+			doc.addEventListener("pointerdown", event => {
+				const target = event.target as HTMLElement;
+				if (!panel.contains(target) && !optionsButton.contains(target) && !target.closest?.(".menu, .modal-container")) collapseOptions();
+			}, { capture: true, signal: lifecycle.signal });
+			doc.addEventListener("keydown", event => {
+				if (event.key !== "Escape" || (event.target as HTMLElement).closest?.(".menu, .modal-container")) return;
+				event.preventDefault();
+				event.stopPropagation();
+				collapseOptions();
+				optionsButton.focus();
+			}, { signal: lifecycle.signal });
+			optionsButton.setAttribute("aria-expanded", "true");
+			const settingsHost = panel.createDiv();
+			renderDocumentOptions(this.app, settingsHost, section, readOptions(), plugin.settings.providers, () => plugin.licenseManager.isPro(), async changes => {
+				const previous = readOptions();
+				const next = { ...previous, ...changes };
+				if (changes.outputFolder !== undefined) documentFolder(next.outputFolder);
+				if (changes.attachmentFolder !== undefined) documentFolder(next.attachmentFolder);
+				plugin.settings.documentConverter = next;
+				const persist = pendingSettingsSave.then(async () => {
+					await plugin.saveSettings();
+				}).catch((error: unknown) => {
+					if (plugin.settings.documentConverter === next) plugin.settings.documentConverter = previous;
+					throw error instanceof Error ? error : new Error(String(error));
+				});
+				pendingSettingsSave = persist.catch(() => {});
+				await persist;
+				if (changes.ocrProvider !== undefined) {
+					this.refreshOcrTrigger?.();
+					reposition();
+				}
+			}, () => {
+				collapseOptions();
+				this.openOcrSetup();
+			}, () => {
+				collapseOptions();
+				this.openUpgrade();
+			}, (provider, model) => {
+				collapseOptions();
+				openOcrKeyModal(this.app, provider, model, () => plugin.saveSettings());
+			}, zh);
+			reposition();
+			panel.focus({ preventScroll: true });
+		};
+		const addOptionsTrigger = (section: "conversion" | "ocr", label: string, icon: string) => {
+			const button = optionsRow.createEl("button", {
+				cls: "semlink-document-options-trigger",
+				attr: { id: "semlink-options-" + crypto.randomUUID(), type: "button", "aria-expanded": "false" },
+			});
+			setIcon(button.createSpan({ attr: { "aria-hidden": "true" } }), icon);
+			const text = button.createSpan({ cls: "semlink-document-options-label", text: label });
+			button.addEventListener("click", () => openOptionsPanel(button, section));
+			return { button, text };
+		};
+		const conversionTrigger = addOptionsTrigger("conversion", lang === "zh-Hant" ? "轉換選項" : zh ? "转换选项" : "Conversion options", "settings-2");
+		const ocrLabel = t("settingsOcrModel");
+		const ocrTrigger = addOptionsTrigger("ocr", ocrLabel, "scan-text");
+		ocrTrigger.button.addClass("semlink-document-ocr-trigger");
+		this.refreshOcrTrigger = () => {
+			const options = readOptions();
+			const label = options.ocrProvider === LOCAL_OCR_PROVIDER ? localOcrLabel(getLang()) : options.ocrModel;
+			ocrTrigger.text.setText(label || ocrLabel);
+
+		};
+		this.refreshOcrTrigger();
 		const queue = contentEl.createDiv({ cls: "semlink-document-queue" });
 		queue.hidden = true;
 		const queueHeading = queue.createDiv({ cls: "semlink-document-results-heading" });
@@ -163,14 +262,17 @@ export class DocumentScreen {
 				viewport.removeClass("is-scrolling");
 			});
 		};
-		const pending: { file: File; row: HTMLElement; label: HTMLElement; actions: HTMLElement }[] = [];
+		const newStats = () => ({ start: -1, elapsed: -1, requests: [] as number[], tokens: 0, completed: 0, total: 0, estimate: 0, finished: false });
+		const activeTime = () => (pausedAt ?? performance.now()) - pausedMs;
+		const pending: { stats: ReturnType<typeof newStats>; file: File; row: HTMLElement; label: HTMLElement; actions: HTMLElement; log: (message: string) => void }[] = [];
 		let busy = false;
 		let controller: AbortController | undefined;
 		let pausedAt: number | null = null;
 		let pausedMs = 0;
 		let pauseGate: Promise<void> | undefined;
 		let release: (() => void) | undefined;
-		let renderCurrentStatus: (() => void) | undefined;
+		const statusRenderers = new Set<() => void>();
+		let fillQueue: (() => void) | undefined;
 		const clearPause = (): void => {
 			if (pausedAt !== null) pausedMs += performance.now() - pausedAt;
 			pausedAt = null;
@@ -210,8 +312,126 @@ export class DocumentScreen {
 				});
 				const label = row.createDiv({ cls: "semlink-document-file-label" });
 				showFileName(label, file.name);
+				label.createSpan({
+					cls: "semlink-document-complete-summary",
+					text: lang === "zh-Hant" ? "未轉換" : zh ? "未转换" : "Not converted",
+				});
 				const actions = row.createDiv({ cls: "semlink-document-actions" });
-				const entry = { file, row, label, actions };
+				const stats = newStats();
+				const lines: string[] = [];
+				let activeLog: Modal | undefined;
+				let logContent: HTMLPreElement | undefined;
+				const refreshLog = () => {
+					if (!logContent?.isConnected) return;
+					const selection = logContent.ownerDocument.getSelection();
+					if (selection && !selection.isCollapsed &&
+						(selection.containsNode(logContent, true) || logContent.contains(selection.anchorNode) ||
+							logContent.contains(selection.focusNode))) return;
+					const content = lines.filter(Boolean).join("\n");
+					if (logContent.textContent === content) return;
+					const follow = logContent.scrollHeight - logContent.clientHeight - logContent.scrollTop < 12;
+					logContent.setText(content);
+					if (follow) logContent.scrollTop = logContent.scrollHeight;
+				};
+				const fallbacks = new Map<number, string>();
+				const log = (message: string) => {
+					const match = /^\[(\d+)\/(\d+)\] (.*)/.exec(message);
+					if (!match) {
+						if (message === (zh ? "开始转换" : "Conversion started")) {
+							lines.length = 0;
+							fallbacks.clear();
+						}
+						lines.push(message);
+					} else {
+						const page = Number(match[1]);
+						const event = match[3];
+						const text = (cn: string, en: string) => zh ? cn : en;
+						let status: string;
+						if (event.startsWith("OCR fallback") || event.startsWith("Table fallback")) {
+							status = event.startsWith("OCR") ? text("已保留原页图片", "Original page image saved")
+								: text("表格已保留为图片", "Table saved as image");
+							fallbacks.set(page, status);
+						} else if (event === "Page complete") status = fallbacks.get(page) ?? text("已完成", "Done");
+						else if (event === "Page empty") status = text("无内容", "Empty");
+						else if (event === "Page failed") status = text("转换失败", "Failed");
+						else if (event === "Page stopped") status = text("已停止", "Stopped");
+						else if (event === "Page started") status = text("处理中", "Processing");
+						else if (event.startsWith("Local PDF preparation")) status = text("等待识别", "Ready");
+						else if (event.startsWith("OCR [pictures]")) status = text("识别版面中", "Reading layout");
+						else if (event.startsWith("OCR [cells]") || event.startsWith("Matched ")) status = text("识别表格中", "Reading table");
+						else if (event.startsWith("OCR [text]") || event.startsWith("Recognizing ")) status = text("识别文字中", "Reading text");
+						else return;
+						const line = `[${page}/${match[2]}] ${status}`;
+						if (lines[0] && !lines[0].startsWith("[")) lines.length = 0;
+						if (lines[page - 1] === line) return;
+						lines[page - 1] = line;
+					}
+					refreshLog();
+				};
+				log(zh ? "已加入文档列表" : "Added to document list");
+				const logLabel = zh ? "转换日志" : "Conversion log";
+				label.setAttribute("role", "button");
+				label.tabIndex = 0;
+				label.setAttribute("aria-label", `${logLabel} · ${file.name}`);
+				label.addEventListener("keydown", event => {
+					if (event.key === "Enter" || event.key === " ") {
+						event.preventDefault();
+						label.click();
+					}
+				});
+				label.addEventListener("click", () => {
+					if (activeLog) return;
+					const modal = new Modal(this.app);
+					activeLog = modal;
+					modal.setTitle(logLabel);
+					const fileHeader = modal.contentEl.createDiv({ cls: "semlink-log-file-header" });
+					fileHeader.createSpan({ text: file.name });
+					const percentage = fileHeader.createSpan({ cls: "semlink-log-percent" });
+					logContent = modal.contentEl.createEl("pre", {
+						cls: "semlink-document-log",
+						text: lines.filter(Boolean).join("\n"),
+						attr: { tabindex: "0" },
+					});
+					const footer = modal.contentEl.createDiv({ cls: "semlink-log-stats" });
+					const values = (zh ? ["Token 速度", "总 Token 量", "转换耗时", "剩余时间", "请求速度"] :
+						["Avg. tokens/s", "Total tokens", "Elapsed", "Remaining", "Request rate"]).map(name => {
+						const item = footer.createDiv();
+						item.createDiv({ text: name });
+						return item.createDiv({ cls: "semlink-log-value" });
+					});
+					const renderStats = () => {
+						const done = stats.elapsed >= 0;
+						const recent = stats.requests.filter(time => time > performance.now() - 60_000).length;
+						values[4].setText(zh ? `${recent} 次/分` : `${recent} req/min`);
+						const seconds = (done ? stats.elapsed : Math.max(0, activeTime() - stats.start)) / 1000;
+						const pad = (n: number) => String(Math.floor(n)).padStart(2, "0");
+						values[0].setText(stats.tokens && seconds ? (stats.tokens / seconds).toFixed(1) + (zh ? " t/s" : "") : "—");
+						values[1].setText(stats.tokens ? tokenFormat.format(stats.tokens) : "—");
+						const duration = (s: number) => [s / 3600, s / 60 % 60, s % 60].map(pad).join(":");
+						values[2].setText(stats.start < 0 ? "—" : duration(seconds));
+						const remaining = Math.max(1, Math.ceil(stats.estimate - seconds));
+						values[3].setText(stats.finished ? "00:00:00" : !done && stats.completed && stats.completed < stats.total
+							? duration(remaining) : "—");
+						const progress = stats.total > 0 ? Math.floor(100 * stats.completed / stats.total) : 0;
+						const percentText = `${stats.finished ? 100 : progress}%`;
+						percentage.setText(stats.total > 0
+							? `${stats.completed}/${stats.total}${zh ? "（" : " ("}${percentText}${zh ? "）" : ")"}`
+							: percentText);
+					};
+					renderStats();
+					const timer = window.setInterval(renderStats, 1000);
+					const logDocument = logContent.ownerDocument;
+					logDocument.addEventListener("selectionchange", refreshLog);
+					modal.onClose = () => {
+						window.clearInterval(timer);
+						logDocument.removeEventListener("selectionchange", refreshLog);
+						activeLog = undefined;
+						logContent = undefined;
+					};
+					modal.open();
+					logContent.scrollTop = logContent.scrollHeight;
+				});
+				const entry = { file, row, label, actions, log, stats };
 				pending.push(entry);
 				const remove = actions.createEl("button", {
 					cls: "clickable-icon semlink-document-remove",
@@ -228,6 +448,7 @@ export class DocumentScreen {
 				});
 			}
 			if (!busy) convertButton.disabled = pending.length === 0;
+			else fillQueue?.();
 		};
 
 		const convertPending = async (): Promise<void> => {
@@ -244,7 +465,7 @@ export class DocumentScreen {
 			const interruptible = <T>(work: Promise<T>): Promise<T> => {
 				let abort: () => void;
 				const stopped = new Promise<never>((_, reject) => {
-					abort = () => reject(signal.reason);
+					abort = () => reject(signal.reason instanceof Error ? signal.reason : new DOMException("Cancelled", "AbortError"));
 					if (signal.aborted) abort();
 					else signal.addEventListener("abort", abort, { once: true });
 				});
@@ -252,27 +473,44 @@ export class DocumentScreen {
 			};
 			pausedMs = 0;
 			buttonLabel.setText(pauseLabel);
-			settingsPanel.open = false;
+			collapseOptions();
 			status.setAttribute("aria-busy", "true");
 			const removeButtons = status.querySelectorAll<HTMLButtonElement>(".semlink-document-remove");
 			removeButtons.forEach(button => { button.disabled = true; });
 			const options = readOptions();
+			const useLocalOcr = options.ocrProvider === LOCAL_OCR_PROVIDER;
+			let localOcr: ReturnType<typeof createLocalDocumentOcr> | undefined;
 			try {
 				validateDocumentOptions(options);
 				const destination = documentFolder(options.outputFolder);
 				await ensureDocumentFolder(this.app.vault, destination);
 				const prefix = destination ? `${destination}/` : "";
-				const ocr = createDocumentOcr(options, plugin.settings.providers, count => {
-					usedTokens += count;
-					if (usageBatch === signal) showTokenUsage(usedTokens);
-				});
+				const waitForOcrSlot = useLocalOcr ? undefined : documentOcrWaiter(options, () => plugin.licenseManager.isPro());
 
-				while (pending.length) {
+				const reservedPaths = new Set<string>();
+				const parallelFiles = Math.min(options.parallelFiles, maxParallelFiles(plugin.licenseManager.isPro()));
+				const batch = runDocumentQueue(pending, parallelFiles, signal, async entry => {
 					await waitIfPaused();
-					const { file, row, label, actions } = pending[0];
+					const { file, row, label, actions, log, stats } = entry;
+					Object.assign(stats, newStats(), { start: activeTime() });
+					const ocr = useLocalOcr ? undefined : createDocumentOcr(options, plugin.settings.providers, count => {
+						if (stats.elapsed >= 0) return;
+						stats.tokens += count;
+						usedTokens += count;
+						if (usageBatch === signal) showTokenUsage(usedTokens);
+					}, () => {
+						const now = performance.now();
+						stats.requests = stats.requests.filter(time => time > now - 60_000);
+						stats.requests.push(now);
+					});
+
+					log(zh ? "开始转换" : "Conversion started");
 					const converting = zh ? "正在转换…" : "Converting…";
 					const isPdf = /\.pdf$/i.test(file.name);
+					let totalPages = 0;
+					let characters: number | undefined;
 					let pdfStartedAt = 0;
+					let imageOnlyPdf = false;
 					showFileName(label, file.name);
 					const conversionStatus = label.createSpan({ cls: "semlink-document-converting", text: converting });
 					const progress = label.createEl("progress", {
@@ -280,10 +518,13 @@ export class DocumentScreen {
 						attr: { "aria-label": `${file.name} · ${converting}` },
 					});
 					const chunks: string[] = [];
-					const separator = "\n\n---\n\n";
+					const separator = isPdf && options.hidePdfPageNumbers ? "\n\n" : "\n\n---\n\n";
 					const base = file.name.replace(/\.[^.]+$/, "").replace(/[\\/:*?"<>|]/g, "_") || "document";
 					let path = `${prefix}${base}.md`;
-					for (let n = 1; this.app.vault.getAbstractFileByPath(path); n++) path = `${prefix}${base} (${n}).md`;
+					for (let n = 1; reservedPaths.has(path.toLowerCase()) || this.app.vault.getAbstractFileByPath(path); n++) {
+						path = `${prefix}${base} (${n}).md`;
+					}
+					reservedPaths.add(path.toLowerCase());
 					const { vault, workspace } = this.app;
 					let output: Promise<TFile> | undefined;
 					let writtenChunks = 0;
@@ -330,7 +571,6 @@ export class DocumentScreen {
 							const existing = workspace.getLeavesOfType("markdown").find(({ view }) =>
 								view instanceof MarkdownView && view.file === note);
 							if (existing) {
-								await workspace.revealLeaf(existing);
 								workspace.setActiveLeaf(existing, { focus: true });
 							} else {
 								await workspace.getLeaf("tab").openFile(note, { active: true, state: { mode: "preview" } });
@@ -340,30 +580,64 @@ export class DocumentScreen {
 							new Notice(error instanceof Error ? error.message : String(error));
 						});
 					});
-					let detail = "";
+					let pageCount = "";
+					let countTemplate = "";
+					let estimate = "";
 					let stageLabel = "";
-					renderCurrentStatus = () => {
+					const renderCurrentStatus = () => {
 						const state = pausedAt === null ? converting : pausedLabel;
-						conversionStatus.setText([detail ? `${state} ${detail}` : state, pausedAt === null ? stageLabel : ""].filter(Boolean).join(" · "));
+						conversionStatus.setText(state);
+						if (pageCount) {
+							conversionStatus.append(" ");
+							const counter = conversionStatus.createSpan({ cls: "semlink-queue-page-count" });
+							counter.createSpan({ text: countTemplate, attr: { "aria-hidden": "true" } });
+							counter.createSpan({ text: pageCount });
+						}
+						if (estimate) conversionStatus.append(` · ${estimate}`);
+						if (pausedAt === null && stageLabel) conversionStatus.append(` · ${stageLabel}`);
 					};
+					statusRenderers.add(renderCurrentStatus);
 					try {
 						const { convertDocument } = await import("./document-converter");
 						await waitIfPaused();
 						const data = await interruptible(file.arrayBuffer());
 						await waitIfPaused();
+						if (isPdf && useLocalOcr) {
+							const ownerWindow = contentEl.ownerDocument.defaultView;
+							if (!ownerWindow) throw new Error("Local OCR needs an active Obsidian window.");
+							const { createLocalDocumentOcr } = await import("./document-ocr-local");
+							localOcr ??= createLocalDocumentOcr(vault, signal, ownerWindow);
+							stageLabel = zh ? "正在准备本地 OCR" : "Preparing local OCR";
+							renderCurrentStatus();
+							log(stageLabel);
+							await interruptible(localOcr.prepare());
+						}
+						const recognize = isPdf && useLocalOcr ? localOcr?.recognize : ocr;
 						const markdown = await convertDocument(file.name, data, {
-							ocr: ocr ? image => interruptible(ocr(image)) : undefined,
+							ocr: recognize ? (image, pass, count) => interruptible(recognize(image, pass, count)) : undefined,
+							ocrConcurrency: useLocalOcr ? Math.min(2, localOcr?.concurrency ?? 1) : undefined,
+							localBlockConcurrency: useLocalOcr ? localOcr?.concurrency : undefined,
+							rebuildPdfTextTables: useLocalOcr,
+							filterPageHeader: options.filterPageHeader,
+							filterPageFooter: options.filterPageFooter,
+							hidePdfPageNumbers: options.hidePdfPageNumbers,
+							signal,
 							waitIfPaused,
+							waitForOcrSlot: waitForOcrSlot ? () => interruptible(waitForOcrSlot(waitIfPaused, signal)) : undefined,
 							onMarkdownChunk: appendMarkdown,
-							onPdfExtractingImages: () => {
-								stageLabel = lang === "zh-Hant" ? "正在擷取圖片" : zh ? "正在提取图片" : "Extracting images";
-								renderCurrentStatus?.();
-							},
+							onCharacterCount: count => { characters = count; },
+							onOcrLog: log,
+							onPdfImageOnly: () => { imageOnlyPdf = true; },
 							image: async (data, type) => {
 								await waitIfPaused();
 								return saveDocumentImage(this.app.vault, options, path, data, type);
 							},
 							onProgress: (completed, total) => {
+								stats.completed = completed;
+								stats.estimate = completed ? (activeTime() - stats.start) * total / completed / 1000 : 0;
+								stats.total = total;
+								totalPages = total;
+								if (!isPdf && completed) log(`[${completed}/${total}] Page complete`);
 								progress.max = total;
 								progress.value = completed;
 								if (isPdf) {
@@ -371,22 +645,18 @@ export class DocumentScreen {
 									const now = performance.now() - pausedMs;
 									if (completed === 0) pdfStartedAt = now;
 									const unit = lang === "zh-Hant" ? "頁" : zh ? "页" : total === 1 ? " page" : " pages";
-									detail = `${completed}/${total}${unit}`;
+									pageCount = `${completed}/${total}${unit}`;
+									countTemplate = `${total}/${total}${unit}`;
+									estimate = "";
 									if (completed > 0 && completed < total) {
 										const seconds = Math.max(1, Math.ceil((now - pdfStartedAt) * (total - completed) / (completed * 1000)));
-										const hours = String(Math.floor(seconds / 3600));
-										const minutes = String(Math.floor(seconds / 60) % 60);
-										const secondPart = String(seconds % 60);
-										const secondsLabel = t("guideDurSec").replace("{s}", secondPart);
-										const duration = seconds >= 3600
-											? `${t("guideDurHourMin").replace("{h}", hours).replace("{m}", minutes)} ${secondsLabel}`
-											: seconds >= 60 ? t("guideDurMinSec").replace("{m}", minutes).replace("{s}", secondPart) : secondsLabel;
+										const duration = [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+											.map(value => String(value).padStart(2, "0")).join(":");
 										const left = t("guideEta").replace("{dur}", duration);
-										const estimate = lang === "zh-Hant" ? `預計${left}` : zh ? `预计${left}` : `~${left}`;
-										detail += ` · ${estimate}`;
+										estimate = lang === "zh-Hant" ? `預計${left}` : zh ? `预计${left}` : `~${left}`;
 									}
-									renderCurrentStatus?.();
-									progress.setAttribute("aria-valuetext", detail);
+									renderCurrentStatus();
+									progress.setAttribute("aria-valuetext", [pageCount, estimate].filter(Boolean).join(" · "));
 								}
 							},
 						});
@@ -401,23 +671,52 @@ export class DocumentScreen {
 						}
 						chunks.length = 0;
 						writtenChunks = 0;
+						progress.remove();
+						if (characters !== undefined || totalPages > 0) {
+							const count = characters ?? totalPages;
+							const unit = characters !== undefined ? "字" : lang === "zh-Hant" ? "頁" : "页";
+							const english = characters !== undefined ? "character" : isPdf ? "page" : "slide";
+							const summary = zh ? `共 ${count} ${unit}`
+								: `${count} ${english}${count === 1 ? "" : "s"}`;
+							conversionStatus.classList.replace("semlink-document-converting", "semlink-document-complete-summary");
+							conversionStatus.setText(summary);
+						} else conversionStatus.remove();
+						log(zh ? "已保存 Markdown" : "Markdown saved");
+						if (imageOnlyPdf) {
+							const warning = lang === "zh-Hant" ? "僅匯出圖片。此 PDF 無文字層，請在上方 OCR 設定模型後重新轉換。"
+								: zh ? "仅导出图片。此 PDF 无文字层，请在上方 OCR 配置模型后重新转换。"
+								: "Images only. This PDF has no text layer. Configure OCR and convert it again.";
+							label.createSpan({ cls: "semlink-document-complete-summary", text: warning });
+							log(warning);
+						}
+						stats.finished = true;
 						row.addClass("is-complete");
 						view.setAttribute("aria-label", `${viewLabel}: ${saved.name}`);
 					} catch (error) {
 						while (pauseGate) await pauseGate;
 						showFileName(label, file.name);
 						if (!chunks.length && !output) view.remove();
-						if (signal.aborted) break;
+						log(signal.aborted ? (zh ? "已停止" : "Stopped") : String(error));
+						if (signal.aborted) {
+							label.createSpan({ cls: "semlink-document-complete-summary", text: zh ? "已停止" : "Stopped" });
+							throw error;
+						}
 						label.createSpan({
 							cls: "semlink-document-error",
 							text: error instanceof Error ? error.message : String(error),
 						});
-					} finally { renderCurrentStatus = undefined; }
-					pending.shift();
-				}
+					} finally {
+						stats.elapsed = activeTime() - stats.start;
+						statusRenderers.delete(renderCurrentStatus);
+					}
+				});
+				fillQueue = batch.fill;
+				await batch.done;
 			} catch (error) {
 				if (!signal.aborted) status.createDiv({ cls: "semlink-document-result is-error", text: error instanceof Error ? error.message : String(error) });
 			} finally {
+				fillQueue = undefined;
+				localOcr?.close();
 				busy = false;
 				controller = undefined;
 				stop.addClass("semlink-hidden");
@@ -443,7 +742,7 @@ export class DocumentScreen {
 			} else clearPause();
 			queue.toggleClass("is-paused", pausing);
 			buttonLabel.setText(pausing ? resumeLabel : pauseLabel);
-			renderCurrentStatus?.();
+			for (const render of statusRenderers) render();
 		});
 		dropzone.addEventListener("click", () => input.click());
 		input.addEventListener("change", () => {

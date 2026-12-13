@@ -1,3 +1,5 @@
+import { modelEndpoint } from "./model-endpoints";
+import { providerLabel, providerRank } from "./provider-display";
 // ========================================
 // Semlink - First-run onboarding guide
 // ========================================
@@ -12,6 +14,7 @@
 // (time-slot refresh, language switch) and restarts.
 
 import { Modal, ToggleComponent, setIcon } from "obsidian";
+import { serviceAddress } from "./plugin-catalog";
 import { AddModelModal, AddProviderModal, brandLogoOf, buildGuideProviderGroups, catalogEndpoint, CHAT_CATALOG, EMBEDDING_CATALOG, fetchAvailableModels, fetchModelIds, formatContextWindow, mergeEmbeddingCatalogModels, modelBrandOf, SeriesPickModal, setSvgIcon } from "./settings-models";
 import type { FetchedModel } from "./settings-models";
 import { fluentEmojiSvg } from "./fluent-emoji";
@@ -725,7 +728,7 @@ class EmbedVariantPickModal extends Modal {
 	}
 
 	onOpen(): void {
-		this.titleEl.setText(this.providerName);
+		this.titleEl.setText(providerLabel(this.providerName));
 		const grid = this.contentEl.createDiv({ cls: "semlink-guide-provider-grid semlink-guide-provider-grid-vertical" });
 		const logo = brandLogoOf(this.providerName).svg;
 		for (const v of this.variants) {
@@ -820,7 +823,7 @@ class EmbedModelPickModal extends Modal {
 					variants.push({ id: p.id, ctx: p.ctx, price: p.price });
 					byProvider.set(p.provider, variants);
 				}
-				for (const [providerName, variants] of byProvider) {
+				for (const [providerName, variants] of [...byProvider].sort(([a], [b]) => providerRank(a) - providerRank(b))) {
 					const prow = host.createDiv({
 						cls: "semlink-guide-provider-card semlink-guide-model-provider",
 					});
@@ -834,11 +837,11 @@ class EmbedModelPickModal extends Modal {
 							text: providerName.charAt(0).toUpperCase(),
 						});
 					}
-					prow.createDiv({ cls: "semlink-guide-provider-name", text: providerName });
-					// 右侧：完整嵌入端点（Base URL + embedPath，缺省 /v1/embeddings）
+					prow.createDiv({ cls: "semlink-guide-provider-name", text: providerLabel(providerName) });
+					// 右侧显示供应商服务地址
 					const entry = EMBEDDING_CATALOG.find((e) => e.name === providerName);
 					if (entry) {
-						const endpoint = `${entry.baseUrl}${entry.embedPath ?? "/v1/embeddings"}`;
+						const endpoint = serviceAddress(entry.baseUrl);
 						prow.createSpan({
 							cls: "semlink-guide-model-ctx semlink-guide-model-meta",
 							text: endpoint,
@@ -1025,7 +1028,7 @@ function renderModelStep(root: HTMLElement, plugin: SmartVaultPlugin, opts: Mode
 						text: item.name.charAt(0).toUpperCase(),
 					});
 				}
-				providerCard.createDiv({ cls: "semlink-guide-provider-name", text: item.name });
+				providerCard.createDiv({ cls: "semlink-guide-provider-name", text: providerLabel(item.name) });
 				providerCard.addEventListener("click", () => {
 					const pick = (name: string): void => {
 						const p = ensureCatalogProvider(plugin, name, opts.kind);
@@ -1038,7 +1041,7 @@ function renderModelStep(root: HTMLElement, plugin: SmartVaultPlugin, opts: Mode
 							const entry = CHAT_CATALOG.find((e) => e.name === m);
 							return { name: m, endpoint: entry ? catalogEndpoint(entry) : "" };
 						});
-						openGuideModal(new SeriesPickModal(plugin.app, { title: item.name, variants, onPick: pick }));
+						openGuideModal(new SeriesPickModal(plugin.app, { title: providerLabel(item.name), variants, onPick: pick }));
 					} else {
 						pick(item.name);
 					}
@@ -1153,7 +1156,7 @@ function renderModelStep(root: HTMLElement, plugin: SmartVaultPlugin, opts: Mode
 				}
 				formatSelect.value = provider.wirePath === "/" ? "bare" : provider.apiFormat;
 				formatSelect.addEventListener("change", () => {
-					baseInput.value = provider.apiBase + pathSuffix();
+					baseInput.value = provider.apiBase.trim().replace(/\/+$/, "") + pathSuffix();
 				});
 			} else {
 				// 嵌入流：模型名称可改（预填第一步选中的模型 id）
@@ -1172,14 +1175,16 @@ function renderModelStep(root: HTMLElement, plugin: SmartVaultPlugin, opts: Mode
 			// 完整端点的路径尾巴：嵌入流 = 嵌入端点（embedPath，缺省
 			// /v1/embeddings）；对话流 = 所选协议的对话端点；bare = 无尾巴。
 			const pathSuffix = (): string => {
-				if (provider.wirePath === "/") return "";
-				if (provider.wirePath) return provider.wirePath;
-				if (opts.kind === "embed") return provider.embedPath ?? "/v1/embeddings";
 				const fmt = formatSelect?.value ?? "openai";
-				return fmt === "anthropic" ? "/v1/messages" : fmt === "bare" ? "" : "/v1/chat/completions";
+				const base = provider.apiBase.trim().replace(/\/+$/, "");
+				const url = opts.kind === "embed"
+					? modelEndpoint(base, provider.embedPath, "/v1/embeddings")
+					: modelEndpoint(base, fmt === "bare" ? "/" : provider.wirePath === "/" ? undefined : provider.wirePath,
+						fmt === "anthropic" ? "/v1/messages" : "/v1/chat/completions");
+				return url.slice(base.length);
 			};
 			// Endpoint 字段显示完整请求地址（apiBase + 路径尾巴）
-			baseInput.value = provider.apiBase + pathSuffix();
+			baseInput.value = provider.apiBase.trim().replace(/\/+$/, "") + pathSuffix();
 
 			// Wizard footer: 上一步 (back to the provider list) | 下一步 (validate).
 			const footer = body.createDiv({ cls: "semlink-guide-footer" });
@@ -1542,6 +1547,7 @@ class GuideFetchModelsModal extends Modal {
 						const pct = total > 0 ? Math.min(100, Math.round((done / total) * 100)) : 0;
 						progressFill.style.width = `${pct}%`;
 					},
+					this.provider,
 				);
 				// 拉取完成：进度条隐藏，清单浮现（默认全部不勾选）
 				progress.addClass("semlink-hidden");

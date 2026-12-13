@@ -5,11 +5,11 @@
 import { Notice, Plugin, FileSystemAdapter, WorkspaceLeaf, WorkspaceSidedock, addIcon, MarkdownView, TFile } from "obsidian";
 import { readFileSync, writeFileSync } from "fs";
 import { debugLog, setDebugLogging } from "./src/log";
-import { join } from "path";
+import { join, posix } from "path";
 import { DEFAULT_SETTINGS, activeEmbeddingProvider, mergeDuplicateProviders, migrateEmbeddingSettings, type SmartVaultSettings, type HistoryMessage } from "./src/types";
 import { WebSearchService } from "./src/web-search";
 import { UsageStore } from "./src/usage-store";
-import { migrateLegacyCatalogBases, sanitizeProviderOrder, syncCatalogModels } from "./src/settings-models";
+import { migrateLegacyCatalogBases, sanitizeProviderOrder } from "./src/settings-models";
 import { VectorStore } from "./src/vector-store";
 import { IndexQueue } from "./src/index-queue";
 import { EmbeddingClient } from "./src/embedding-client";
@@ -68,6 +68,7 @@ export default class SmartVaultPlugin extends Plugin {
 	 *  startMcpServer 成功置 null、失败写 err.message，MCP 设置页据此
 	 *  把内置服务行渲染成「连接失败」态并展示原因。 */
 	mcpLastError: string | null = null;
+	debugMcpLastError: string | null = null;
 	/** RAG 统计快照：启动 DB 就绪后播种（与状态栏同一趟查询）、索引完成
 	 *  回写、设置页成功查询写透——三处均同步落盘 data/rag-stats-cache.json
 	 *  （persistRagStatsCache），重启后 loadRagStatsCacheFromDisk 预载，
@@ -120,6 +121,20 @@ export default class SmartVaultPlugin extends Plugin {
 	private lastPurgedExcludePaths = "";
 
 	async onload() {
+		// HTML cells cannot use Markdown embeds. Resolve only converter attachments
+		// against the note, keeping the serialized relative paths portable.
+		this.registerMarkdownPostProcessor((el, ctx) => {
+			for (const img of Array.from(el.querySelectorAll<HTMLImageElement>("img.semlink-pdf-image"))) {
+				const src = img.getAttribute("src");
+				if (!src || !/(?:^|\/)[a-f0-9]{64}\.png$/.test(src) || src.includes(":")) continue;
+				let path: string;
+				try { path = posix.join(posix.dirname(ctx.sourcePath), decodeURIComponent(src)); }
+				catch { continue; }
+				const file = this.app.vault.getAbstractFileByPath(path);
+				if (file instanceof TFile) img.src = this.app.vault.getResourcePath(file);
+			}
+		});
+
 		// [启动性能面包屑] 各阶段耗时累积，onload 后 8s 由静默对账定时器
 		// 落盘 data/boot-perf.json——「Loading plugins 变久」的远程取证通道
 		// （最后一条 mark = 卡点；正常启动整表可读）。
@@ -633,18 +648,16 @@ export default class SmartVaultPlugin extends Plugin {
 		const raw = data;
 		const hasProviders = Array.isArray(raw?.providers) && (raw.providers?.length ?? 0) > 0;
 		if (!hasProviders) migrateEmbeddingSettings(this.settings);
-		// Providers added from an earlier catalog version may carry a base URL
-		// whose wire path was wrong from day one — patch those exact dead
-		// values (idempotent: a fixed base no longer matches).
-		migrateLegacyCatalogBases(this.settings);
-		// 同一公司的对话/嵌入实例合并（用户："一个配的是对话，一个配的是
-		// 嵌入，其实应该合在一起"）——同 apiBase 双实例曾是两个列表行
-		mergeDuplicateProviders(this.settings);
+		// Never rewrite user-defined endpoints or merge accounts by host.
+		if (!hasProviders && !Array.isArray(raw?.providers)) {
+			migrateLegacyCatalogBases(this.settings);
+			mergeDuplicateProviders(this.settings);
+		}
 		// 手动排序（providerOrder）只保留仍然存在的条目：目录里已删除/已
 		// 改名的供应商、以及指向旧 logo 分组的大段 SVG 键都会残留在里面，
 		// 不清洗的话会一直以旧顺序压住默认排名。
 		sanitizeProviderOrder(this.settings);
-		syncCatalogModels(this.settings);
+
 	}
 
 	async saveSettings() {
@@ -827,8 +840,10 @@ export default class SmartVaultPlugin extends Plugin {
 		try {
 			await server.start(allowPortFallback);
 			this.debugMcpServer = server;
+			this.debugMcpLastError = null;
 			debugLog(`[Semlink] debug MCP listening on http://127.0.0.1:${server.port}/mcp`);
 		} catch (e) {
+			this.debugMcpLastError = e instanceof Error ? e.message : String(e);
 			console.warn("[Semlink] debug MCP failed to start:", e);
 		}
 	}
@@ -1370,6 +1385,7 @@ export default class SmartVaultPlugin extends Plugin {
 	async stopDebugMcpServer() {
 		await this.debugMcpServer?.stop();
 		this.debugMcpServer = null;
+		this.debugMcpLastError = null;
 	}
 
 	/** ask 执行器：与侧栏同一条管线（agentic 模式、按问题推断读取深度、
