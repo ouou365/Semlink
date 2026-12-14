@@ -8,6 +8,16 @@ import type en from "./en";
 
 const t: Record<keyof typeof en, string> = {
 // ──── Settings Tab ────
+	effortTitle: "思考の強度",
+	effortDepth: "分析の深さ",
+	effortAuto: "自動",
+	effortLight: "軽め",
+	effortStandard: "標準",
+	effortDeep: "深い",
+	attachImage: "画像を追加",
+	describeImage: "画像を説明してください。",
+	imageLoading: "画像を処理中…",
+	imageLimit: "形式を確認してください。最大4枚、各20 MBまで。",
 	settingsTitle: "Semlink",
 	settingsMenuTitle: "設定",
 	menuStandardEdition: "Semlink",

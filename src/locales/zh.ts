@@ -9,6 +9,16 @@ import type en from "./en";
 
 const zh: Record<keyof typeof en, string> = {
 // ──── Settings Tab ────
+	effortTitle: "思考强度",
+	effortDepth: "分析深度",
+	effortAuto: "自动",
+	effortLight: "轻度",
+	effortStandard: "标准",
+	effortDeep: "深度",
+	attachImage: "添加图片",
+	describeImage: "请描述图片内容。",
+	imageLoading: "正在处理图片…",
+	imageLimit: "请检查图片格式和大小，最多 4 张，每张不超过 20 MB。",
 	settingsTitle: "Semlink",
 	settingsMenuTitle: "设置",
 	menuStandardEdition: "Semlink",

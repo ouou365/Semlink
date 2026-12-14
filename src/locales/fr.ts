@@ -8,6 +8,16 @@ import type en from "./en";
 
 const t: Record<keyof typeof en, string> = {
 // ──── Settings Tab ────
+	effortTitle: "Effort de réflexion",
+	effortDepth: "Profondeur d’analyse",
+	effortAuto: "Auto",
+	effortLight: "Léger",
+	effortStandard: "Standard",
+	effortDeep: "Approfondi",
+	attachImage: "Ajouter une image",
+	describeImage: "Décris l’image.",
+	imageLoading: "Préparation des images…",
+	imageLimit: "Vérifiez le format. 4 images maximum de 20 Mo chacune.",
 	settingsTitle: "Semlink",
 	settingsMenuTitle: "Réglages",
 	menuStandardEdition: "Semlink",

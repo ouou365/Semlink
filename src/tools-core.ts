@@ -724,6 +724,14 @@ export class ToolCore {
 		);
 	}
 
+	async readImageFile(path: string, scope?: string[]): Promise<Blob> {
+		if (!/\.(png|jpe?g|webp|gif)$/i.test(path) || path.split("/").some(part => !part || part.startsWith(".")) || /[\\:]/.test(path)) throw new Error("Invalid vault image path");
+		const file = this.deps.vault.getAbstractFileByPath(path);
+		if (!(file instanceof TFile) || file.path !== path || !this.scopeMatch(file.path, this.normalizeScope(scope)) || this.excludedMatch(file.path)) throw new Error("Image unavailable in this scope");
+		if (file.stat.size > 20 * 1024 * 1024) throw new Error("Image exceeds 20 MB");
+		return new Blob([await this.deps.vault.readBinary(file)]);
+	}
+
 	async read(
 		path: string,
 		offset = 0,

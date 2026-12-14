@@ -7,6 +7,16 @@
 
 const en = {
 // ──── Settings Tab ────
+	effortTitle: "Thinking effort",
+	effortDepth: "Analysis depth",
+	effortAuto: "Auto",
+	effortLight: "Light",
+	effortStandard: "Standard",
+	effortDeep: "Deep",
+	attachImage: "Add image",
+	describeImage: "Describe the image.",
+	imageLoading: "Preparing images…",
+	imageLimit: "Check the image format and size. Up to 4 images, 20 MB each.",
 	settingsTitle: "Semlink",
 	settingsMenuTitle: "Settings",
 	menuStandardEdition: "Semlink",

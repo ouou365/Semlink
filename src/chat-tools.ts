@@ -1,3 +1,4 @@
+import { encodeChatImage } from "./chat-image";
 // ========================================
 // Semlink - Chat Tool Registry
 // ========================================
@@ -71,6 +72,10 @@ export class SemlinkTools {
 	/** Read-only tools the chat model may call（管理类 reindex 不暴露；
 	 *  web_search 仅在有 DeepSeek
 	 *  供应商时注册）。 */
+	async readImage(path: string, scope?: string[]): Promise<string> {
+		return encodeChatImage(await this.core.readImageFile(path, scope));
+	}
+
 	list(): ChatTool[] {
 		return TOOL_SPECS.filter((t) => t.name !== "reindex" && (this.web?.available() || !WEB_TOOL_NAMES.has(t.name))).map((t) => ({
 			name: t.name,

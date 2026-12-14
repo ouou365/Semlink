@@ -2337,7 +2337,8 @@
    padding-left 让位；菜单按钮只在显示/收起之间切换，不销毁 DOM。
    浅色主标签页使用 #f8f8f8，侧栏对话区跟随 Obsidian 主题。 */
 .theme-light .semlink-search-view.semlink-main-tab {
-    background: #f8f8f8;
+    --semlink-chat-bg: #f8f8f8;
+    background: var(--semlink-chat-bg);
 }
 .theme-light .semlink-search-view.semlink-welcome-center {
     background: #f6f6f6;
@@ -4757,7 +4758,7 @@ body .semlink-msg-user::selection {
 }/* Placeholder shown only when the input is empty (no text, no chips). */
 .semlink-search-input:empty::before {
 	content: attr(data-placeholder);
-	color: var(--text-muted);
+	color: color-mix(in srgb, var(--text-muted) 50%, var(--background-primary));
 	pointer-events: none;
 }.semlink-search-btn {
 	flex-shrink: 0;
@@ -5016,6 +5017,8 @@ body .semlink-msg-user::selection {
        doesn't push the rest of the panel away; new steps scroll inside. */
     max-height: 240px;
     overflow-y: auto;
+    overflow-anchor: none;
+    scrollbar-gutter: stable;
 }.semlink-thinking-live-body .semlink-thinking-thought,
 .semlink-thinking-live-body .semlink-tool-call-summary {
     margin: 2px 0;
@@ -5146,7 +5149,17 @@ body .semlink-msg-user::selection {
 .semlink-tool-call-response .semlink-tool-call-pre {
     max-height: 168px;
     overflow-y: auto;
-}/* New conversation button (above the input) */
+}
+/* Keep the live log as the only scroll area inside the thinking card. */
+.semlink-thinking-live-body .semlink-tool-call-pre {
+    max-height: none;
+    overflow: visible;
+    overflow-wrap: anywhere;
+}
+.semlink-thinking-live-body .semlink-tool-call[open] > .semlink-tool-call-summary {
+    top: 0;
+}
+/* New conversation button (above the input) */
 /* Model thought block inside the thinking process */
 .semlink-thinking-thought {
     font-size: 14px;
@@ -5506,17 +5519,9 @@ body .semlink-msg-user::selection {
     word-break: break-word;
     color: var(--text-normal);
 }/* Answer action buttons (copy / save) */
-/* ── 回答操作行（2026-11-22 用户拍板「按钮跟随它自己的气泡框下面」）：
-   内联在每个回答轮末尾，随气泡归属；无背景无吸底。 */
-.semlink-msg-actions {
-    display: flex;
-    gap: 6px;
-    /* No own margin: as a turn sibling (below the sources card) the turn's
-       flex gap provides the spacing. */
-    margin-top: 0;
-}
-/* The dock overlays the bottom edge of the messages so the inline and
-   docked buttons meet at the same height without resizing the scrollport. */
+/* Reserve space below the last answer for the fixed toolbar. */
+.semlink-msg-turn.semlink-has-answer-actions:last-child { margin-bottom: 31px; }
+.semlink-msg-actions { display: flex; gap: 6px; }
 .semlink-search-action-dock {
     position: relative;
     z-index: 1;
@@ -5532,11 +5537,12 @@ body .semlink-msg-user::selection {
     margin-right: auto;
 }
 .semlink-search-action-dock.semlink-hidden { display: none; }
+.semlink-main-tab > .semlink-search-action-dock { --semlink-dock-bg: var(--semlink-chat-bg, var(--background-primary)); }
 .semlink-search-action-dock::before {
     content: "";
     position: absolute;
     inset: -31px 0 0;
-    background: var(--sl-bg-grouped, var(--background-primary));
+    background: var(--semlink-dock-bg, var(--background-secondary));
 }
 .semlink-search-messages.semlink-has-actions + .semlink-search-action-dock + .semlink-search-footer {
     padding-top: 5px;
@@ -5920,7 +5926,6 @@ body .semlink-msg-user::selection {
 .semlink-usage-card{background:var(--background-secondary);border-radius:14px;padding:.85rem 1rem;min-width:0}
 .semlink-usage-card-label{font-size:12px;color:var(--text-muted)}
 .semlink-usage-card-value{font-size:24px;font-weight:700;color:var(--text-normal);margin-top:.2rem;overflow-wrap:anywhere}
-.semlink-usage-card-unit{font-size:12px;font-weight:400;color:var(--text-muted);margin-left:.25rem}
 
 /* 图卡（主图 / 按模型双卡共用）：标题行 + 指标切换 + SVG */
 .semlink-usage-chartcard{background:var(--background-secondary);border-radius:14px;padding:1rem 1.1rem .7rem;margin-bottom:1rem}
@@ -8496,10 +8501,10 @@ body .semlink-msg-user::selection {
     display: none;
     color: var(--text-muted);
 }
-.semlink-project-chip.is-active:hover .semlink-project-chip-icon {
+.semlink-project-chip.is-active:is(:hover, :focus-within) .semlink-project-chip-icon {
     display: none;
 }
-.semlink-project-chip.is-active:hover .semlink-project-chip-x {
+.semlink-project-chip.is-active:is(:hover, :focus-within) .semlink-project-chip-x {
     display: inline-flex;
     color: var(--text-normal);
 }
@@ -9528,3 +9533,92 @@ button.semlink-document-ocr-trigger {
 
 .semlink-settings-root button.semlink-search-key { margin-inline-end: 12px; color: var(--text-muted); }
 .semlink-settings-root button.semlink-search-key.is-bound { color: var(--color-green); }
+
+.semlink-note-tray {
+    display: flex;
+    gap: 8px;
+    overflow-x: auto;
+    padding: 5px;
+}
+.semlink-note-tray:empty { display: none; }
+.semlink-note-card { position: relative; flex: 0 0 124px; min-width: 0; }
+.semlink-note-card button.semlink-note-open {
+    display: block;
+    width: 100%;
+    height: 120px;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 10px;
+    background: var(--background-primary);
+    color: var(--text-normal);
+    text-align: start;
+    box-shadow: none;
+}
+.semlink-note-card button.semlink-note-open:hover { border-color: color-mix(in srgb, var(--background-modifier-border) 90%, var(--text-muted)); }
+.semlink-note-preview {
+    display: block;
+    box-sizing: border-box;
+    height: 87px;
+    padding: 9px 18px 0 9px;
+    background: var(--background-secondary);
+    color: var(--text-muted);
+    font: 400 10px/14px var(--font-text);
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    overflow: hidden;
+}
+.semlink-note-caption { display: flex; align-items: center; gap: 5px; height: 31px; padding: 0 8px; font-size: 12px; }
+.semlink-note-caption > span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.semlink-note-caption svg { display: block; width: 14px; height: 14px; color: var(--text-accent); }
+.semlink-note-card button.semlink-note-remove {
+    position: absolute;
+    top: 4px;
+    right: 4px;
+    width: 20px;
+    height: 20px;
+    padding: 0;
+    border-radius: 50%;
+    background: var(--background-primary);
+    color: var(--text-muted);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 12%);
+}
+.semlink-note-remove svg { width: 13px; height: 13px; }
+.semlink-note-card button.semlink-note-remove:hover { color: var(--text-normal); background: var(--background-modifier-hover); }
+
+.semlink-note-tray.semlink-history-notes {
+    max-width: 100%;
+    padding: 0;
+    gap: 6px;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+}
+.semlink-history-notes .semlink-note-card { flex-basis: 84px; }
+.semlink-history-notes .semlink-note-card button.semlink-note-open { height: 84px; }
+.semlink-history-notes .semlink-note-preview { height: 58px; padding: 5px 6px 0; font-size: 8px; line-height: 11px; }
+.semlink-history-notes .semlink-note-caption { height: 24px; padding: 0 5px; gap: 3px; font-size: 10px; }
+.semlink-history-notes .semlink-note-caption svg { width: 11px; height: 11px; }
+
+.semlink-effort {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 6px;
+    padding: 6px 12px 10px;
+    border-bottom: 1px solid var(--background-modifier-border);
+    font-size: 13px;
+}
+.semlink-effort input[type="range"] { grid-column: 1 / -1; width: 100%; margin: 5px 0; }
+.semlink-effort-ticks { grid-column: 1 / -1; display: flex; justify-content: space-between; }
+.semlink-effort-ticks button.clickable-icon { font-size: 12px; padding: 3px 0; color: var(--text-muted); }
+.semlink-effort-value, .semlink-effort-ticks button.is-active { color: var(--text-accent); font-weight: 600; }
+
+.semlink-note-card img.semlink-chat-image {
+    display: block;
+    width: 100%;
+    height: 120px;
+    object-fit: contain;
+    background: var(--background-secondary);
+    border: 1px solid var(--background-modifier-border);
+    border-radius: 10px;
+}
+.semlink-history-notes .semlink-note-card img.semlink-chat-image { height: 84px; }

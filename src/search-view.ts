@@ -1,3 +1,4 @@
+import { encodeChatImage } from "./chat-image";
 import { providerLabel } from "./provider-display";
 // ========================================
 // Semlink - Semantic Search View (Right Sidebar)
@@ -15,7 +16,8 @@ import { renderDocumentOcrSetup, saveOcrSelection } from "./document-ocr-setup";
 import type { VectorStore } from "./vector-store";
 import type { EmbeddingClient } from "./embedding-client";
 import type { ChatClient, ThinkingStep, ContextBreakdown } from "./chat-client";
-	import { inferAgentDepth } from "./chat-client";
+	import { capabilities } from "./model-capabilities";
+import { effortMode, inferAgentDepth } from "./chat-client";
 import { buildCitedCards, normalizeCiteMarkers } from "./cite-cards";
 import { ProjectModal } from "./project-modal";
 import type { ProjectDef } from "./types";
@@ -273,7 +275,7 @@ export class SemanticSearchView extends ItemView {
 	/** 排队跟进指令：生成中发送的消息先进队列，本轮结束后自动依次执行。
 	 *  content 是发送时输入区的克隆（文字+附件 chips 混排），dequeue 时
 	 *  原样回填输入区走正常 runSearch 路径。 */
-	private queuedFollowUps: Array<{ text: string; content: HTMLElement; segments: ReturnType<typeof this.snapshotSegments> }> = [];
+	private queuedFollowUps: Array<{ text: string; content: HTMLElement; images: string[]; segments: ReturnType<typeof this.snapshotSegments> }> = [];
 	private queueEl: HTMLElement | null = null;
 	/** Citation-marker visibility, toggled per view from the actions row.
 	 *  Default OFF — answers read clean; the toggle reveals [n] markers. */
@@ -387,11 +389,16 @@ export class SemanticSearchView extends ItemView {
 	private standaloneTabs: HTMLElement | null = null;
 	private actionDockEl: HTMLElement | null = null;
 	private actionDockActionsEl: HTMLElement | null = null;
+	private readonly turnActions = new WeakMap<Element, HTMLElement>();
 	private dockMirrorTurn: Element | null = null;
 
 	// Dropped note attachments (vault-relative paths) rendered as inline chips
 	// mixed with the input text.
 	private attachments: string[] = [];
+	private noteTray!: HTMLElement;
+	private imageTray!: HTMLElement;
+	private loadingImages = 0;
+	private imageEpoch = 0;
 	/** Full-panel drag guidance overlay (shown while dragging over the view). */
 	private dragOverlayEl!: HTMLElement;
 	/** basename → vault path cache for drop resolution (vault.getFiles() is
@@ -722,6 +729,8 @@ export class SemanticSearchView extends ItemView {
 			this.messagesEl.scrollTo({ top: this.messagesEl.scrollHeight, behavior: "smooth" });
 		});
 		this.scrollBottomBtn = scrollBottomBtn;
+		this.imageTray = wrapper.createDiv({ cls: "semlink-note-tray" });
+		this.noteTray = wrapper.createDiv({ cls: "semlink-note-tray" });
 		const inputRow = wrapper.createDiv({ cls: "semlink-search-input-row" });
 		// Contenteditable input so dropped-note chips can mix INLINE with the
 		// typed text (a plain textarea can only hold text).
@@ -760,6 +769,8 @@ export class SemanticSearchView extends ItemView {
 		// attachment tracking); everything else inserts as plain text.
 		this.inputEl.addEventListener("paste", (e) => {
 			e.preventDefault();
+			const files = Array.from(e.clipboardData?.files ?? []).filter(f => f.type.startsWith("image/"));
+			if (files.length) { void this.addImages(files); return; }
 			const text = e.clipboardData?.getData("text/plain") || "";
 			this.insertTextWithWikilinks(text);
 		});
@@ -802,17 +813,10 @@ export class SemanticSearchView extends ItemView {
 		// 切换/新建/编辑；弹层仿 modelPopup（body 懒创建 + repatriate 迁窗）。
 		// loadSession 会把 activeProject 同步回会话绑定项目，chip 即会话
 		// 归属标识。
-		const projectChip = modelEl.createDiv({ cls: "semlink-project-chip" });
+		const projectChip = modelEl.createDiv({ cls: "semlink-project-chip", attr: { tabindex: "0" } });
 		this.projectChipEl = projectChip;
 		projectChip.addEventListener("click", (e) => {
 			e.stopPropagation();
-			// 已选项目且鼠标悬停在 chip 上（图标呈 ✕）→ 点击=取消范围回
-			// 全库（2026-11-25 用户拍板：弹层「全部笔记」行摘除后，取消
-			// 入口移到 chip 本体——悬停变 ✕、点击清除）；否则开选择弹层。
-			if (this.activeProject && projectChip.matches(":hover")) {
-				this.switchProject(null);
-				return;
-			}
 			this.toggleProjectPopup();
 		});
 		this.renderProjectChip();
@@ -873,7 +877,7 @@ export class SemanticSearchView extends ItemView {
 		searchBtn.addEventListener("click", () => {
 			if (this.isGenerating) {
 				// 生成中：输入框有内容 = 发送（入队跟进指令）；空 = 中止。
-				if (this.extractInputText().trim()) {
+				if (this.imageTray.childElementCount || this.extractInputText().trim()) {
 					void this.runSearch();
 					this.scrollToBottom();
 					return;
@@ -1077,7 +1081,7 @@ export class SemanticSearchView extends ItemView {
 		if (!btn) return;
 		// 生成中且输入框有内容 → 按钮切回发送形态（点击=入队跟进指令）；
 		// 生成中且输入为空 → 保持停止形态（点击=中止）。
-		if (state === "stop" && this.extractInputText().trim()) {
+		if (state === "stop" && (this.imageTray.childElementCount || this.extractInputText().trim())) {
 			this.setSendButtonIcon("send");
 			return;
 		}
@@ -1105,11 +1109,23 @@ export class SemanticSearchView extends ItemView {
 		}
 	}
 
-	private async runSearch(queryOverride?: string): Promise<void> {
+	private acceptsImages(): boolean {
+		const active = this.chatClient.getActiveModel();
+		if (!active) return true;
+		const known = capabilities[active.provider.name + "/" + active.model.id];
+		if (!known || known.includes("image")) return true;
+		new Notice(t("ocrGuideVisionHint"));
+		return false;
+	}
+
+	private async runSearch(queryOverride?: string, editedPaths: string[] = [], editedImages: string[] = []): Promise<void> {
 		// queryOverride: edit-and-regenerate path — the edited question becomes
 		// the new conversation tail (caller has already truncated history/DOM).
 		const override = queryOverride !== undefined;
-		const query = override ? queryOverride : this.extractInputText().trim();
+		if (!override && this.loadingImages) { new Notice(t("imageLoading")); return; }
+		const images = override ? editedImages : this.imageUrls();
+		if (images.length && !this.acceptsImages()) return;
+		const query = override ? queryOverride : this.extractInputText().trim() || (images.length ? t("describeImage") : "");
 		if (!query) return;
 		// Debug runId: semlink-debug 的 chatview 轮询用「runId 变了」来区分
 		// 本轮与上一轮的答案——只看 lastFinalLen 会把旧结果误判成新完成。
@@ -1118,9 +1134,9 @@ export class SemanticSearchView extends ItemView {
 		// 待执行卡片，本轮结束后自动依次执行。
 		if (this.isGenerating) {
 			if (override) return; // edit/delete actions are idle-only
-			const userContent = this.inputEl.cloneNode(true) as HTMLElement;
+			const userContent = this.snapshotComposer();
 			const segments = this.snapshotSegments(userContent);
-			this.queuedFollowUps.push({ text: query, content: userContent, segments });
+			this.queuedFollowUps.push({ text: query, content: userContent, images, segments });
 			this.clearInputText();
 			this.renderFollowUpQueue();
 			// 清空是程序化操作（不触发 input 事件）——显式把按钮切回停止形态。
@@ -1148,16 +1164,24 @@ export class SemanticSearchView extends ItemView {
 		// user composed — then clear the input. The snapshot is taken BEFORE
 		// clearing so the interleaved chips survive into the rendered bubble
 		// and into the persisted chat history (as ordered segments).
-		const userContent = override ? null : (this.inputEl.cloneNode(true) as HTMLElement);
-		const segments = override ? undefined : this.snapshotSegments(userContent!);
-		const userMsg = await this.recordUserMessage(query, segments);
+		const userContent = override || (!this.inputEl.textContent?.trim() && !this.attachments.length) ? null : this.snapshotComposer();
+		const turnAttachments = override ? editedPaths : [...this.attachments];
+		const segments: HistorySegment[] | undefined = userContent ? this.snapshotSegments(userContent)
+			: editedPaths.length ? [
+				...editedPaths.map(value => ({ type: "file" as const, value })),
+				{ type: "text", value: " " + query },
+			] : undefined;
+		const userMsg = await this.recordUserMessage(query, segments, images);
 		if (!userMsg) {
 			this.isGenerating = false;
 			this.setSendButtonState("idle");
 			return;
 		}
-		const userTurn = this.appendUserMessage(query, userContent ?? undefined);
+		const userTurn = segments && (override || segments.some(seg => seg.type === "file" && /\.(md|markdown)$/i.test(seg.value)))
+			? this.appendUserMessageFromSegments(segments)
+			: this.appendUserMessage(query, userContent ?? undefined);
 		if (userTurn) {
+			this.showSentImages(userTurn, images);
 			// Stamp the turn with the message timestamp + attach the hover
 			// edit/delete actions (they locate history via data-msg-ts).
 			userTurn.dataset.msgTs = String(userMsg.timestamp);
@@ -1170,11 +1194,6 @@ export class SemanticSearchView extends ItemView {
 		if (!override) {
 			this.clearInputText();
 		}
-
-		// Snapshot the dropped notes for THIS turn — the attachments array is
-		// reset when the turn finishes, so the chips act as part of the message
-		// rather than persisting across turns.
-		const turnAttachments = this.attachments;
 
 		// Append a loading placeholder for the assistant's reply.
 		const loadingEl = this.appendAssistantMessage(t("searchSearching"));
@@ -1539,16 +1558,17 @@ export class SemanticSearchView extends ItemView {
 				// answer's thinking section will show.
 				const liveSteps: ThinkingStep[] = firstStep ? [firstStep] : [];
 				const liveBody = loadingEl.createDiv({ cls: "semlink-thinking-live-body" });
-				// 思考预览的跟随开关：滚动位置贴底（96px 内）= 跟随，用户上翻
-				// = 暂停，翻回底部 = 恢复。用布尔状态而非每次更新前采样——
-				// 爆发式增长（网络抖动后多个 delta 一帧涌入）不产生 scroll
-				// 事件也不破坏状态，任意规模的帧间增长都追得上；采样阈值
-				// 会被一帧多行突破（深层思考不跟随的根因之一）。程序化滚动
-				// 落在底部 → 监听器自愈回 true，无需区分滚动来源。
+				// Pause immediately on manual navigation, even before the next scroll event.
 				let followThinking = true;
+				liveBody.addEventListener("wheel", (event) => {
+					if (event.deltaY < 0) followThinking = false;
+				}, { passive: true });
 				liveBody.addEventListener("scroll", () => {
-					followThinking = liveBody.scrollHeight - liveBody.scrollTop - liveBody.clientHeight < 96;
+					followThinking = liveBody.scrollHeight - liveBody.scrollTop - liveBody.clientHeight <= 2;
 				});
+				liveBody.addEventListener("toggle", () => {
+					followThinking = liveBody.scrollHeight - liveBody.scrollTop - liveBody.clientHeight <= 2;
+				}, true);
 				// Steps rendered so far. New steps are APPENDED (never a full
 				// re-render) so an expanded tool call stays expanded while the
 				// model keeps producing steps.
@@ -1646,7 +1666,7 @@ export class SemanticSearchView extends ItemView {
 				// because a bare name line reads like more retrieved content and
 				// the model ends up feeding the question verbatim to search.
 		const activeFile = this.app.workspace.getActiveFile();
-		const currentNoteLine = activeFile
+		const currentNoteLine = activeFile && !images.length
 				? `\n\n用户当前正在浏览的笔记：《${activeFile.basename}》（路径：${activeFile.path}）。当问题涉及"当前笔记""这篇笔记""正在看的笔记"等指代时，直接调用 read 读取上述路径来回答，需要语义检索时用 search，精确检索用 grep。`
 				: "";
 			const fullContext = context + currentNoteLine;
@@ -1753,6 +1773,7 @@ export class SemanticSearchView extends ItemView {
 							// 到工具层 + 系统提示词。
 							project?.folders.length ? project : undefined,
 							runSessionId ?? undefined,
+							images,
 						);
 						const elapsedSec = thinkElapsedSec();
 						stopAnswerAnim();
@@ -1923,8 +1944,6 @@ export class SemanticSearchView extends ItemView {
 			loadingEl.empty();
 			loadingEl.createDiv({ cls: "semlink-msg-error", text: `${t("searchError")} ${msg}` });
 		} finally {
-			// The dropped notes were consumed by this turn.
-			this.attachments = [];
 			// 注销本轮运行（多开注册表）；按钮/idle 态只在视图仍停在本轮
 			// 会话时复位——后台完成的运行不能动用户当前看到的会话状态。
 			// （runSessionId 为空 = 没建过会话，注册表里本就没有条目。）
@@ -1956,7 +1975,7 @@ export class SemanticSearchView extends ItemView {
 		const item = this.queuedFollowUps.shift();
 		this.renderFollowUpQueue();
 		if (!item) return;
-		this.inputEl.replaceChildren(...Array.from(item.content.childNodes));
+		this.restoreComposer(item.content, item.images);
 		this.syncAttachmentsFromInput();
 		await this.runSearch();
 	}
@@ -1992,7 +2011,7 @@ export class SemanticSearchView extends ItemView {
 			setIcon(editBtn, "pencil");
 			editBtn.addEventListener("click", () => {
 				this.queuedFollowUps.splice(i, 1);
-				this.inputEl.replaceChildren(...Array.from(item.content.childNodes));
+				this.restoreComposer(item.content, item.images);
 				this.syncAttachmentsFromInput();
 				this.renderFollowUpQueue();
 				this.inputEl.focus();
@@ -2330,12 +2349,11 @@ export class SemanticSearchView extends ItemView {
 		// 无正文的回答（用户拍板 2026-11-19）：不显示复制/保存/引用/分享/
 		// 翻译按钮——没有可操作的内容，一排按钮全是死入口。
 		if (!content.trim()) return;
-		// Actions sit below the merged thinking+answer bubble — append to the
-		// turn container.
 		const turn = container.closest(".semlink-msg-turn") || container;
-		const actionsEl = turn.createDiv({ cls: "semlink-msg-actions" });
-		this.buildActionButtons(actionsEl, content, questionForSave, msg, turn);
-		// 新内联行入视口即接管 → dock 同步（隐藏或换镜像目标）。
+		const actions = createDiv({ cls: "semlink-msg-actions" });
+		this.buildActionButtons(actions, content, questionForSave, msg, turn);
+		this.turnActions.set(turn, actions);
+		turn.addClass("semlink-has-answer-actions");
 		this.syncActionDock();
 	}
 
@@ -2391,53 +2409,25 @@ export class SemanticSearchView extends ItemView {
 		});
 	}
 
-	/**
-	 * Mirror the last answer that has entered the viewport far enough to
-	 * remain visible above the dock. Only that answer's inline actions can
-	 * replace the dock.
-	 */
+	/** Keep one toolbar above the composer, bound to the answer being read. */
 	private syncActionDock(): void {
 		const dock = this.actionDockEl;
 		const host = this.actionDockActionsEl;
 		if (!dock || !host) return;
-		this.messagesEl.toggleClass("semlink-has-actions", !!this.messagesEl.querySelector(".semlink-msg-actions"));
-		const viewport = this.messagesEl.getBoundingClientRect();
-		const aTurns = Array.from(this.messagesEl.querySelectorAll(".semlink-msg-turn")).filter((t) =>
-			t.querySelector(".semlink-msg-answer"),
-		) as HTMLElement[];
-		const hide = (): void => {
-			dock.addClass("semlink-hidden");
-			this.dockMirrorTurn = null;
-		};
-		if (aTurns.length === 0) { hide(); return; }
-		// The dock covers 26px for the buttons and 5px above them.
-		// Use the same reading boundary in both modes.
-		const readingBottom = viewport.bottom - 31;
-		let current: HTMLElement | null = null;
-		for (const turn of aTurns) {
-			if (turn.getBoundingClientRect().top >= readingBottom) break;
+		const turns = this.messagesEl.querySelectorAll(".semlink-has-answer-actions");
+		this.messagesEl.toggleClass("semlink-has-actions", turns.length > 0);
+		const boundary = this.messagesEl.getBoundingClientRect().bottom - 31;
+		let current: Element | null = null;
+		for (const turn of Array.from(turns)) {
+			if (turn.getBoundingClientRect().top >= boundary) break;
 			current = turn;
 		}
-		const row = current?.querySelector(":scope > .semlink-msg-actions");
-		const rect = row?.getBoundingClientRect();
-		const inlineVisible = rect && rect.height > 0
-			&& rect.top >= viewport.top - 1 && rect.bottom <= viewport.bottom + 1;
-		if (!current || inlineVisible || !this.currentSessionId) { hide(); return; }
-		dock.removeClass("semlink-hidden");
-		if (this.dockMirrorTurn === current) return;
+		const actions = current && this.turnActions.get(current);
+		dock.toggleClass("semlink-hidden", !actions);
+		if (this.dockMirrorTurn === current && host.firstChild === actions) return;
 		this.dockMirrorTurn = current;
-		host.empty();
-		// 内联行 ↔ 回答消息 1:1 同序（渲染循环即消息序）：镜像行取同序
-		// 的回答数据；流式中的轮尚无落盘消息 → 数据缺失时整栏隐藏。
-		const turnIdx = aTurns.indexOf(current);
-		const aMsgs = this.currentMessages.filter((m) => m.role === "assistant" && m.content.trim());
-		const msg = turnIdx >= 0 ? aMsgs[turnIdx] : undefined;
-		const mIdx = msg ? this.currentMessages.indexOf(msg) : -1;
-		const prev = mIdx > 0 ? this.currentMessages[mIdx - 1] : null;
-		const question = prev && prev.role === "user" ? prev.content : this.firstQuestion;
-		const content = msg?.content ?? "";
-		if (!content.trim()) { hide(); return; }
-		this.buildActionButtons(host, content, question, msg, current);
+		host.replaceChildren();
+		if (actions) host.appendChild(actions);
 	}
 
 	/** Translate action: language picker (same Menu pattern as the UI language
@@ -2821,10 +2811,22 @@ export class SemanticSearchView extends ItemView {
 		this.projectChipEl.empty();
 		const icon = this.projectChipEl.createSpan({ cls: "semlink-project-chip-icon" });
 		setIcon(icon, "folder");
-		// 已选项目的悬停 ✕（2026-11-25 用户拍板）：文件夹图标换关闭图标，
-		// 点击 chip 即取消范围回全库（显隐由 CSS :hover 切换，无 JS 监听）。
-		const xIcon = this.projectChipEl.createSpan({ cls: "semlink-project-chip-x" });
-		setIcon(xIcon, "x");
+		if (this.activeProject) {
+			const clear = this.projectChipEl.createSpan({ cls: "semlink-project-chip-x", attr: {
+				role: "button", tabindex: "0", "aria-label": t("remove") + " " + this.activeProject.name,
+			} });
+			setIcon(clear, "x");
+			clear.addEventListener("click", event => {
+				event.stopPropagation();
+				this.hideProjectPopup();
+				this.switchProject(null);
+			});
+			clear.addEventListener("keydown", event => {
+				if (event.key !== "Enter" && event.key !== " ") return;
+				event.preventDefault();
+				clear.click();
+			});
+		}
 		this.projectChipEl.createSpan({
 			cls: "semlink-project-chip-text",
 			text: this.activeProject ? this.activeProject.name : t("projectChoose"),
@@ -2931,10 +2933,22 @@ export class SemanticSearchView extends ItemView {
 		}
 	}
 
+	private projectLimitReached(): boolean {
+		return this.plugin.settings.projects.length >= 1 && !this.plugin.licenseManager.isPro();
+	}
+
 	/** 创建/编辑弹窗入口：保存 → 落 settings.projects + 推送全部视图 +
 	 *  新建后由调用方处理后续操作，默认切到新项目。 */
 	private openProjectModal(project: ProjectDef | undefined, onCreate?: (saved: ProjectDef) => void): void {
+		const blocked = () => {
+			if (project || !this.projectLimitReached()) return false;
+			new LicenseModal(this.app, this.plugin).open();
+			return true;
+		};
+		if (blocked()) return;
 		new ProjectModal(this.app, project, (saved) => {
+			// Another window may have used the last slot while the form was open.
+			if (blocked()) return;
 			const list = this.plugin.settings.projects;
 			const at = list.findIndex((p) => p.id === saved.id);
 			if (at >= 0) list[at] = saved;
@@ -2988,9 +3002,53 @@ export class SemanticSearchView extends ItemView {
 	// ── Dropped-note attachments (tag chips above the input) ──
 
 	/** Handle a drop of vault files onto the attachment bar. */
+	private imageUrls(): string[] {
+		return Array.from(this.imageTray.querySelectorAll("img"), img => img.src);
+	}
+
+	private showImage(url: string, tray = this.imageTray): void {
+		const card = tray.createDiv({ cls: "semlink-note-card" });
+		card.createEl("img", { cls: "semlink-chat-image", attr: { src: url, alt: t("attachImage") } });
+		if (tray !== this.imageTray) return;
+		const remove = card.createEl("button", { cls: "semlink-note-remove", attr: { type: "button", "aria-label": t("remove") } });
+		setIcon(remove, "x");
+		remove.onclick = () => {
+			card.remove();
+			this.inputEl.dispatchEvent(new Event("input"));
+			this.inputEl.focus();
+		};
+	}
+
+	private showSentImages(turn: HTMLElement, images?: string[]): void {
+		if (!images?.length) return;
+		const tray = turn.createDiv({ cls: "semlink-note-tray semlink-history-notes" });
+		turn.prepend(tray);
+		for (const url of images) if (url.startsWith("data:image/jpeg;base64,")) this.showImage(url, tray);
+	}
+
+	private async addImages(files: (File | TFile)[]): Promise<void> {
+		const epoch = this.imageEpoch;
+		for (const file of files) {
+			if (epoch !== this.imageEpoch) return;
+			if (this.imageTray.childElementCount + this.loadingImages >= 4) { new Notice(t("imageLimit")); break; }
+			this.loadingImages++;
+			try {
+				if ((file instanceof TFile ? file.stat.size : file.size) > 20 * 1024 * 1024) throw new Error();
+				const blob = file instanceof TFile ? new Blob([await this.vault.readBinary(file)]) : file;
+				const url = await encodeChatImage(blob);
+				if (epoch !== this.imageEpoch) return;
+				this.showImage(url);
+				this.inputEl.dispatchEvent(new Event("input"));
+			} catch { new Notice(t("imageLimit")); }
+			finally { this.loadingImages--; }
+		}
+	}
+
 	private async handleFileDrop(e: DragEvent): Promise<void> {
 		const dt = e.dataTransfer;
 		if (!dt) return;
+		const images = Array.from(dt.files).filter(f => f.type.startsWith("image/"));
+		const vaultImages = new Set<TFile>();
 		const candidates: string[] = [];
 
 		// 1. Read EVERY type the drop carries. Obsidian's file explorer hands
@@ -3037,20 +3095,21 @@ export class SemanticSearchView extends ItemView {
 		for (const rawPath of candidates) {
 			const resolved = this.resolveNotePath(rawPath);
 			if (!resolved) continue;
+			if (/\.(png|jpe?g|webp|gif)$/i.test(resolved)) {
+				const file = this.vault.getAbstractFileByPath(resolved);
+				if (file instanceof TFile) vaultImages.add(file);
+				continue;
+			}
 			if (!this.attachments.includes(resolved)) {
 				this.attachments.push(resolved);
 				added.push(resolved);
 			}
 		}
 
+		if (images.length || vaultImages.size) void this.addImages(images.length ? images : [...vaultImages]);
 		if (added.length === 0) return;
-		// Defer DOM mutation (chips + notice) off the drop event so the UI
-		// doesn't jank; a single frame later is imperceptible. rAF 绑视图
-		// 所在窗口（遮挡窗口的 rAF 会停摆）。
-		this.viewWin.requestAnimationFrame(() => {
-			this.insertAttachmentChips(added);
-			new Notice(t("attachAdded").replace("{n}", String(added.length)));
-		});
+		this.insertAttachmentChips(added);
+		new Notice(t("attachAdded").replace("{n}", String(added.length)));
 	}
 
 	/** Resolve an absolute/bare path to a vault note by basename (cached). */
@@ -3065,12 +3124,65 @@ export class SemanticSearchView extends ItemView {
 		return baseName ? this.basenameCache.get(baseName) : undefined;
 	}
 
+	private snapshotComposer(): HTMLElement {
+		const clone = this.inputEl.cloneNode(true) as HTMLElement;
+		for (const card of Array.from(this.noteTray.children).reverse()) {
+			const link = this.createWikilink(card.getAttr("data-path")!);
+			link.addClass("semlink-dropped-note");
+			clone.prepend(link, " ");
+		}
+		return clone;
+	}
+
+	private restoreComposer(content: HTMLElement, images: string[]): void {
+		this.clearInputText();
+		for (const url of images) this.showImage(url);
+		this.noteTray.empty();
+		for (const link of Array.from(content.querySelectorAll(".semlink-dropped-note"))) {
+			this.addNotePreview(link.getAttr("data-path")!);
+			if (link.nextSibling?.textContent === " ") link.nextSibling.remove();
+			link.remove();
+		}
+		this.inputEl.replaceChildren(...Array.from(content.childNodes));
+	}
+
+	private addNotePreview(path: string, tray = this.noteTray): void {
+		const name = path.split("/").pop() || path;
+		const card = tray.createDiv({ cls: "semlink-note-card", attr: { "data-path": path } });
+		const open = card.createEl("button", { cls: "semlink-note-open", attr: { type: "button", "aria-label": path } });
+		const preview = open.createSpan({ cls: "semlink-note-preview", text: name });
+		const footer = open.createSpan({ cls: "semlink-note-caption" });
+		setIcon(footer.createSpan(), "file-text");
+		footer.createSpan({ text: name });
+		open.onclick = () => { void this.app.workspace.openLinkText(path, "", false); };
+		if (tray === this.noteTray) {
+			const remove = card.createEl("button", { cls: "semlink-note-remove", attr: { type: "button", "aria-label": t("remove") + " " + name } });
+			setIcon(remove, "x");
+			remove.onclick = () => {
+				card.remove();
+				this.syncAttachmentsFromInput();
+				this.inputEl.focus();
+			};
+		}
+		const file = this.vault.getAbstractFileByPath(path);
+		if (file instanceof TFile) {
+			void this.vault.cachedRead(file).then(text => {
+				const snippet = text.slice(0, 4096).replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, "")
+					.replace(/^#{1,6} +/gm, "").trim().slice(0, 320);
+				preview.setText(snippet || name);
+			}).catch(() => { /* Keep the filename when preview is unavailable. */ });
+		}
+	}
+
 	/**
 	 * Insert note chips at the current caret position inside the
 	 * contenteditable input (appended at the end if there's no selection).
 	 * All chips share one range operation, then the caret is placed once.
 	 */
 	private insertAttachmentChips(paths: string[]): void {
+		for (const path of paths) if (/\.(md|markdown)$/i.test(path)) this.addNotePreview(path);
+		paths = paths.filter(path => !/\.(md|markdown)$/i.test(path));
+		this.inputEl.focus();
 		if (paths.length === 0) return;
 		const sel = this.viewWin.getSelection();
 		let range: Range | null = null;
@@ -3155,6 +3267,10 @@ export class SemanticSearchView extends ItemView {
 	/** Clear the input content (text + chips) after sending. */
 	private clearInputText(): void {
 		this.inputEl.empty();
+		this.imageEpoch++;
+		this.imageTray.empty();
+		this.noteTray.empty();
+		this.attachments = [];
 	}
 
 	/**
@@ -3205,7 +3321,7 @@ export class SemanticSearchView extends ItemView {
 	 *  wikilink chips (used by the suggestion cards) — same path as typed
 	 *  or pasted wiki links, so they stay clickable in the sent bubble. */
 	private setInputWithWikilinks(text: string): void {
-		this.inputEl.empty();
+		this.clearInputText();
 		this.inputEl.focus();
 		// Place the caret at the start so insertTextWithWikilinks has a range.
 		const sel = this.viewWin.getSelection();
@@ -3257,9 +3373,10 @@ export class SemanticSearchView extends ItemView {
 	 * reflect what the user actually kept.
 	 */
 	private syncAttachmentsFromInput(): void {
-		this.attachments = Array.from(
-			this.inputEl.querySelectorAll<HTMLElement>(".semlink-wikilink[data-path]"),
-		).map((el) => el.getAttribute("data-path") as string);
+		this.attachments = [...new Set([
+			...Array.from(this.noteTray.children),
+			...Array.from(this.inputEl.querySelectorAll(".semlink-wikilink[data-path]")),
+		].map(el => el.getAttr("data-path")!))];
 	}
 
 	/**
@@ -3443,7 +3560,7 @@ export class SemanticSearchView extends ItemView {
 		search: "search", search_notes: "search", search_bm25: "search", search_vector: "search",
 		keyword: "text-search",
 		semantic: "library-big", get_similar_notes: "sparkles",
-		read: "book-open", get_note: "book-open", get_section: "book-open",
+		read_image: "image", read: "book-open", get_note: "book-open", get_section: "book-open",
 		grep: "file-text", grep_notes: "file-text",
 		ls: "list", list_indexed: "list", list_indexed_detailed: "list",
 		find: "folder-search",
@@ -4225,7 +4342,7 @@ export class SemanticSearchView extends ItemView {
 		this.startNewSession();
 		this.messagesEl.empty();
 		this.statusEl.textContent = "";
-		this.inputEl.empty();
+		this.clearInputText();
 		this.renderWelcome();
 		// Empty area cannot hide a first question — drop the subtitle row.
 		this.updateCompactHeader();
@@ -4267,7 +4384,7 @@ export class SemanticSearchView extends ItemView {
 	}
 
 	/** Record a user question into the current session (creating one if needed). */
-	private async recordUserMessage(content: string, segments?: HistorySegment[]): Promise<HistoryMessage | null> {
+	private async recordUserMessage(content: string, segments?: HistorySegment[], images?: string[]): Promise<HistoryMessage | null> {
 		// CRITICAL: load() first — otherwise a fresh store (after a plugin
 		// reload) starts with an empty array and save() would overwrite all
 		// previously persisted sessions with just this one.
@@ -4291,7 +4408,7 @@ export class SemanticSearchView extends ItemView {
 				.replace(/\s+/g, " ")
 				.trim();
 		}
-		const msg: HistoryMessage = { role: "user", content, segments, timestamp: Date.now() };
+		const msg: HistoryMessage = { role: "user", content, segments, images: images?.length ? images : undefined, timestamp: Date.now() };
 		this.currentMessages.push(msg);
 		this.history.addMessage(this.currentSessionId, msg);
 		void this.history.save();
@@ -4418,6 +4535,7 @@ export class SemanticSearchView extends ItemView {
 				const userTurn = (msg.segments && msg.segments.length > 0)
 					? this.appendUserMessageFromSegments(msg.segments)
 					: this.appendUserMessage(msg.content);
+				this.showSentImages(userTurn, msg.images);
 				userTurn.dataset.msgTs = String(msg.timestamp);
 				this.attachUserTurnActions(userTurn, msg.timestamp);
 				} else {
@@ -4662,7 +4780,7 @@ export class SemanticSearchView extends ItemView {
 		const PAGE = 100;
 
 		const createHistoryProject = (onCreate?: (saved: ProjectDef) => void): void => {
-			if (!pro && this.plugin.settings.projects.length >= 1) {
+			if (this.projectLimitReached()) {
 				this.closeHistoryDrawer(backdrop, drawer);
 				new LicenseModal(this.app, this.plugin, () => void this.showHistoryDrawer()).open();
 				return;
@@ -5446,8 +5564,18 @@ export class SemanticSearchView extends ItemView {
 	 *  assistant reply and any later turns), update the stored text, and
 	 *  regenerate — the edited question becomes the new conversation tail. */
 	private async sendEditedUserTurn(turn: HTMLElement, ts: number, newText: string): Promise<void> {
+		if (this.isGenerating) return;
+		if (!this.hasApiKey()) {
+			this.openGuide();
+			return;
+		}
 		const idx = this.currentMessages.findIndex((m) => m.role === "user" && m.timestamp === ts);
 		if (idx < 0) return;
+		// Preserve only the original turn's files, never the pending composer draft.
+		const images = this.currentMessages[idx].images ?? [];
+		if (images.length && !this.acceptsImages()) return;
+		const paths = [...new Set(this.currentMessages[idx].segments
+			?.filter(segment => segment.type === "file").map(segment => segment.value))];
 		// 移除被编辑的 user 消息及其后全部——编辑后的新消息由 runSearch 的
 		// recordUserMessage 全新记录（若只改旧对象再 push 新对象，会出现
 		// 同文双份 user 消息，真机实测）。
@@ -5470,7 +5598,7 @@ export class SemanticSearchView extends ItemView {
 			el.remove();
 			el = next;
 		}
-		await this.runSearch(newText);
+		await this.runSearch(newText, paths, images);
 	}
 
 	/** Delete a user turn together with its assistant reply (the next message
@@ -5517,14 +5645,21 @@ export class SemanticSearchView extends ItemView {
 		this.messagesEl.querySelector(".semlink-search-welcome")?.remove();
 		this.updateHomeIconVisibility();
 		const turn = this.messagesEl.createDiv({ cls: "semlink-msg-turn semlink-msg-user-turn" });
+		const notes = new Set(segments.filter(seg => seg.type === "file" && /\.(md|markdown)$/i.test(seg.value)).map(seg => seg.value));
+		if (notes.size) {
+			const tray = turn.createDiv({ cls: "semlink-note-tray semlink-history-notes" });
+			for (const path of notes) this.addNotePreview(path, tray);
+		}
 		const bubble = turn.createDiv({ cls: "semlink-msg-bubble semlink-msg-user" });
 		for (const seg of segments) {
 			if (seg.type === "text") {
-				bubble.append(seg.value);
-			} else {
+				const value = notes.size && !bubble.firstChild ? seg.value.trimStart() : seg.value;
+				if (value) bubble.append(value);
+			} else if (!notes.has(seg.value)) {
 				bubble.appendChild(this.createWikilink(seg.value));
 			}
 		}
+		if (!bubble.textContent?.trim()) bubble.remove();
 		return turn;
 	}
 
@@ -5676,8 +5811,7 @@ export class SemanticSearchView extends ItemView {
 				this.brandTextEl.setText(title);
 			}
 		}
-		// 操作钮双模式同步（2026-11-22）：内联行可见 → dock 隐藏（跟随）；
-		// 全部滚出视口 → dock 镜像正在读的回答。滚动监听也走这里。
+		// Keep the fixed toolbar bound to the visible answer.
 		this.syncActionDock();
 		const first = this.messagesEl.querySelector<HTMLElement>(".semlink-msg-user-turn .semlink-msg-user");
 		const compact =
@@ -5928,6 +6062,33 @@ export class SemanticSearchView extends ItemView {
 			if (active.model.contextWindow > 0) {
 				header.createSpan({ cls: "semlink-search-model-popup-ctx", text: formatContextWindow(active.model.contextWindow) });
 			}
+			const key = active.provider.id + "/" + active.model.id;
+			const labels = [t("effortAuto"), t("effortLight"), t("effortStandard"), t("effortDeep")];
+			const native = active.provider.apiFormat !== "anthropic" && effortMode(active.provider.baseUrl, active.model.id) !== "prompt";
+			const title = t(native ? "effortTitle" : "effortDepth");
+			const panel = popup.createDiv({ cls: "semlink-effort" });
+			panel.createSpan({ text: title });
+			const value = panel.createSpan({ cls: "semlink-effort-value" });
+			const slider = panel.createEl("input", { attr: { type: "range", min: "0", max: "3", step: "1", "aria-label": title } });
+			const ticks = panel.createDiv({ cls: "semlink-effort-ticks" });
+			const refresh = () => {
+				value.setText(labels[slider.valueAsNumber]);
+				slider.setAttr("aria-valuetext", value.textContent ?? "");
+				Array.from(ticks.children).forEach((el, index) => el.toggleClass("is-active", index === slider.valueAsNumber));
+			};
+			const save = () => {
+				const settings = this.plugin.settings;
+				(settings.reasoningLevels ??= {})[key] = slider.valueAsNumber;
+				void this.plugin.saveSettings();
+			};
+			labels.forEach((text, index) => {
+				const tick = ticks.createEl("button", { text, cls: "clickable-icon" });
+				tick.onclick = () => { slider.valueAsNumber = index; refresh(); save(); };
+			});
+			slider.valueAsNumber = this.plugin.settings.reasoningLevels?.[key] ?? 0;
+			slider.oninput = refresh;
+			slider.onchange = save;
+			refresh();
 		}
 
 		// Flat model rows (provider groups removed) — the order mirrors each

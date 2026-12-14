@@ -9,6 +9,16 @@ import type en from "./en";
 
 const t: Record<keyof typeof en, string> = {
 // ──── Settings Tab ────
+	effortTitle: "Уровень рассуждения",
+	effortDepth: "Глубина анализа",
+	effortAuto: "Авто",
+	effortLight: "Легко",
+	effortStandard: "Обычно",
+	effortDeep: "Глубоко",
+	attachImage: "Добавить изображение",
+	describeImage: "Опиши изображение.",
+	imageLoading: "Подготовка изображений…",
+	imageLimit: "Проверьте формат. До 4 изображений по 20 МБ.",
 	settingsTitle: "Semlink",
 	settingsMenuTitle: "Настройки",
 	menuStandardEdition: "Semlink",

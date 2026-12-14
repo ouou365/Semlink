@@ -319,6 +319,7 @@ export interface SmartVaultSettings {
 	/** Persisted active chat model, keyed `${providerId}/${modelId}` ("" = auto
 	 *  → first chat model of the first usable provider). */
 	activeChatModel: string;
+	reasoningLevels?: Record<string, number>;
 	/** Persisted model-kind cache (endpoint baseUrl → modelId → kind), so the
 	 *  probe-based classification survives Obsidian restarts. */
 	modelKindCache?: Record<string, Record<string, string>>;
@@ -636,6 +637,7 @@ export interface HistoryMessage {
 	/** User messages only — ordered text/chip runs that reproduce the composed
 	 * input faithfully when the session is re-opened from history. */
 	segments?: HistorySegment[];
+	images?: string[];
 	thinking?: HistoryThinkingStep[];
 	sources?: string[];
 	/** True citation number per entry of `sources` (per-turn registry

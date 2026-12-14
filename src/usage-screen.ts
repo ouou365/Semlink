@@ -30,6 +30,8 @@ import type { UsageFilter, UsageRange, UsageSummary } from "./usage-store";
 const DEFAULT_FILTER: UsageFilter = { range: "30d", model: null };
 let filter: UsageFilter = { ...DEFAULT_FILTER };
 
+const requestCount = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
+
 function fmtNum(n: number): string {
 	return n.toLocaleString("en-US");
 }
@@ -249,16 +251,15 @@ export function renderUsageDashboard(
 
 		// ── Stat cards ──
 		const cards = host.createDiv({ cls: "semlink-usage-cards" });
-		const card = (label: string, value: string, unit?: string) => {
+		const card = (label: string, value: string) => {
 			const c = cards.createDiv({ cls: "semlink-usage-card" });
 			c.createDiv({ cls: "semlink-usage-card-label", text: label });
 			const v = c.createDiv({ cls: "semlink-usage-card-value" });
 			v.createSpan({ text: value });
-			if (unit) v.createSpan({ cls: "semlink-usage-card-unit", text: unit });
 			return v;
 		};
 		card(t("usageConversationTotal"), fmtNum(sessions.length));
-		card(t("usageRequestsTotal"), fmtNum(s.reqs), t("usageRequestsUnit"));
+		card(t("usageRequestsTotal"), requestCount.format(s.reqs)).setAttribute("title", fmtNum(s.reqs));
 		const total = s.inTok + s.outTok;
 		card(t("usageTokensTotal"), fmtCompact(total)).setAttribute("title", fmtNum(total));
 
