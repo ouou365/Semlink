@@ -230,7 +230,7 @@ export default class SmartVaultPlugin extends Plugin {
 				read: () => this.store.getChatHistory(),
 				write: (json) => this.store.writeChatHistory(json),
 			},
-			dataDir,
+			dataDir, this.app,
 		);
 		// Persist the active chat model whenever it changes (search-view picker
 		// or the General settings dropdown).
@@ -4532,29 +4532,27 @@ export default class SmartVaultPlugin extends Plugin {
 			(el as HTMLSelectElement).value = value;
 			el.dispatchEvent(new Event("change", { bubbles: true }));
 		} else if ((el as HTMLElement).isContentEditable) {
-			// contenteditable 走原生编辑管线（2026-11-18）：旧法 textContent
-			// 直写会把内部结构（占位/chips/骨架）连根拔掉，视图的同步逻辑
-			// 随即回写把字吃掉——自动化「打不进字」的真因。execCommand 在
-			// Chromium 里触发与真实键入一致的 beforeinput/input（CJK 亦可）。
-			const cdoc = el.ownerDocument;
+			const doc = el.ownerDocument;
+			const view = doc.defaultView;
+			if (!view) return { error: "editor window unavailable", matched: info[idx] };
 			(el as HTMLElement).focus();
-			const csel = cdoc.defaultView!.getSelection()!;
-			csel.removeAllRanges();
-			const crange = cdoc.createRange();
-			crange.selectNodeContents(el);
-			csel.addRange(crange);
-			let ok = false;
-			try {
-				cdoc.execCommand("delete");
-				ok = value === "" ? true : cdoc.execCommand("insertText", false, value);
-			} catch {
-				ok = false;
+			const selection = view.getSelection();
+			const range = doc.createRange();
+			range.selectNodeContents(el);
+			selection?.removeAllRanges();
+			selection?.addRange(range);
+			const edit = { bubbles: true, composed: true, inputType: value ? "insertText" : "deleteContentBackward", data: value || null };
+			if (!el.dispatchEvent(new view.InputEvent("beforeinput", { ...edit, cancelable: true }))) {
+				return { error: "editor cancelled input", matched: info[idx] };
 			}
-			if (!ok) {
-				// 兜底：极老内核无 execCommand——退回直写（旧行为）。
-				(el as HTMLElement).textContent = value;
-				el.dispatchEvent(new Event("input", { bubbles: true }));
+			range.deleteContents();
+			if (value) {
+				const text = doc.createTextNode(value);
+				range.insertNode(text);
+				range.setStartAfter(text);
 			}
+			range.collapse(true);
+			el.dispatchEvent(new view.InputEvent("input", edit));
 		} else {
 			return { error: "target is not an input/textarea/select/contenteditable", matched: info[idx] };
 		}

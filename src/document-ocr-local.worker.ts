@@ -91,7 +91,12 @@ async function detectLayout(blob: Blob): Promise<PdfLayoutRegion[]> {
 
 async function predict(input: string, pass: PdfOcrPass, count: number): Promise<PdfLayoutRegion[]> {
 	if (!input.startsWith("data:image/")) throw new Error("Local OCR requires a local page image.");
-	const blob = await (await fetch(input)).blob();
+	const header = /^data:(image\/[a-z0-9.+-]+);base64,/i.exec(input);
+	if (!header) throw new Error("Invalid local OCR image format.");
+	const bytes = atob(input.slice(header[0].length));
+	const buffer = new Uint8Array(bytes.length);
+	for (let i = 0; i < bytes.length; i++) buffer[i] = bytes.charCodeAt(i);
+	const blob = new Blob([buffer], { type: header[1] });
 	if (pass === "pictures") return detectLayout(blob);
 	const bitmap = await createImageBitmap(blob);
 	const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);

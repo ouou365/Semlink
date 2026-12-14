@@ -1,6 +1,6 @@
 import { providerLabel } from "./provider-display";
 import { FuzzySuggestModal, Menu, Notice, setIcon, Setting, TFolder, type App } from "obsidian";
-import { getLang, t } from "./i18n";
+import { t } from "./i18n";
 import type { ModelProvider } from "./types";
 
 export interface DocumentOptions {

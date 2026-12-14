@@ -8,6 +8,7 @@
 // failure the legacy disk path stays as a fallback. Sessions are capped to
 // MAX_SESSIONS; the oldest are evicted when the cap is exceeded.
 
+import { type App, requireApiVersion } from "obsidian";
 import type { ChatSession, HistoryMessage } from "./types";
 import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, statSync } from "fs";
 import { join } from "path";
@@ -41,7 +42,7 @@ export class ChatHistoryStore {
 	private retireLegacy = false;
 	private legacyRetired = false;
 
-	constructor(private io: ChatHistoryIo, dataDir: string) {
+	constructor(private io: ChatHistoryIo, dataDir: string, private app: App) {
 		this.legacyPath = join(dataDir, "chat-history.json");
 		this.previewPath = join(dataDir, "chat-history-index.json");
 		this.previewStorageKey = `semlink:history-index:${this.previewPath}`;
@@ -73,8 +74,8 @@ export class ChatHistoryStore {
 			} catch { /* Browser cache below also survives application restarts. */ }
 			if (!hydrated) {
 				try {
-					const raw = localStorage.getItem(this.previewStorageKey);
-					if (raw) hydrate(raw);
+					const raw: unknown = requireApiVersion("1.8.7") ? this.app.loadLocalStorage(this.previewStorageKey) : null;
+					if (typeof raw === "string") hydrate(raw);
 				} catch { /* Both caches are optional. */ }
 			}
 		}
@@ -87,7 +88,7 @@ export class ChatHistoryStore {
 			({ id, title, createdAt, updatedAt, folder, archived, pinned, projectId }));
 		const json = JSON.stringify({ version: 1, sessions });
 		if (json === this.previewJson) return;
-		try { localStorage.setItem(this.previewStorageKey, json); }
+		try { if (requireApiVersion("1.8.7")) this.app.saveLocalStorage(this.previewStorageKey, json); }
 		catch { /* Disk cache remains available if browser storage is full. */ }
 		try {
 			const dir = join(this.previewPath, "..");

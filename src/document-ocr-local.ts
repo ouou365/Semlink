@@ -54,7 +54,7 @@ async function loadAssets(vault: Vault, signal: AbortSignal): Promise<ArrayBuffe
 	return results;
 }
 
-function createOcrWorker(vault: Vault, signal: AbortSignal, ownerWindow: Window & typeof globalThis) {
+function createOcrWorker(vault: Vault, signal: AbortSignal, ownerWindow: typeof window) {
 	let worker: Worker | undefined;
 	let nextId = 0;
 	let closed = false;
@@ -125,7 +125,7 @@ function createOcrWorker(vault: Vault, signal: AbortSignal, ownerWindow: Window 
 
 // Keep one worker for small jobs. Additional workers start only when there
 // are concurrent requests, after the first worker has cached the models.
-export function createLocalDocumentOcr(vault: Vault, signal: AbortSignal, ownerWindow: Window & typeof globalThis) {
+export function createLocalDocumentOcr(vault: Vault, signal: AbortSignal, ownerWindow: typeof window) {
 	const concurrency = Math.max(1, Math.min(3, Math.floor((ownerWindow.navigator.hardwareConcurrency || 2) / 2)));
 	const slots = Array.from({ length: concurrency }, () => ({
 		client: createOcrWorker(vault, signal, ownerWindow), load: 0,

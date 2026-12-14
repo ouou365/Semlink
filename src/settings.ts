@@ -75,7 +75,7 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 		this.embeddedHost = true;
 		this.embeddedOptions = opts;
 		if (opts?.tab) this.activeTab = opts.tab;
-		this.display(false);
+		this.renderSettings(false);
 	}
 
 	/** 嵌入态退出：display() 只在“下一次 display”时清理订阅，嵌入屏退出
@@ -92,7 +92,7 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 	 *  settings with the Model tab active. */
 	openModelTab(): void {
 		this.activeTab = "model";
-		this.display(false);
+		this.renderSettings(false);
 	}
 
 	/** Re-render the current tab while keeping the scroll position — row
@@ -132,6 +132,10 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 	 *  内部重渲（setTab 兜底 / displayInto / openModelTab）与外部重渲
 	 *  （rerenderSettingsTab、导航深链）一律传 false，保留当前 tab。 */
 	display(resetTab = true): void {
+		this.renderSettings(resetTab);
+	}
+
+	private renderSettings(resetTab: boolean): void {
 		if (resetTab) this.activeTab = "general";
 		// 打开设置即触发一次总笔记数检查：reset 后（换嵌入模型/重索引/重嵌入）
 		// 若尚未跑全量扫描，总数会停在 0，RAG 卡片整体显示 0。
@@ -229,10 +233,15 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 		}
 	}
 
-	/** 横向 tab 栏（iOS 分段控件风格）：lucide 单色图标 + 名称。点击仅
-	 *  切换下方面板——任何宽度同构，无钻入层级。 */
-	private renderSettingsMenu(menuEl: HTMLElement): void {
-		const tabs: Array<{ id: SettingsTab; icon: string; label: string }> = [
+	getSettingDefinitions() {
+		return this.settingsTabs().map(({ id, label }) => ({
+			name: label,
+			action: () => this.setTab(id),
+		}));
+	}
+
+	private settingsTabs(): Array<{ id: SettingsTab; icon: string; label: string }> {
+		return [
 			// 用户拍板的菜单顺序：Base（偏好 + 快速开始 + 许可证）第一，
 			// 其余任务 tab 依序跟随。图标 settings-2：tab 已从 Pro（gem
 			// 宝石=付费身份）改名 Base，图标随之换基础设置语义（用户反馈
@@ -244,7 +253,12 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 			// Bot tab deliberately not listed: the Feishu bot is unpublished
 			// (freemium-design v3.6). renderBotTab stays available for re-enable.
 		];
-		for (const tab of tabs) {
+	}
+
+	/** 横向 tab 栏（iOS 分段控件风格）：lucide 单色图标 + 名称。点击仅
+	 *  切换下方面板——任何宽度同构，无钻入层级。 */
+	private renderSettingsMenu(menuEl: HTMLElement): void {
+		for (const tab of this.settingsTabs()) {
 			const item = menuEl.createEl("button", { cls: "semlink-settings-menu-item" });
 			// data-tab：setTab 的选中态原地翻转用（不再整表重建，防 hover 闪烁）
 			item.setAttr("data-tab", tab.id);
@@ -268,7 +282,7 @@ export class SmartVaultSettingTab extends PluginSettingTab {
 		const panelEl = this.containerEl.querySelector<HTMLElement>(
 			":scope > .semlink-settings-layout > .semlink-settings-detail > .semlink-settings-panel",
 		);
-		if (!panelEl) { this.display(false); return; }
+		if (!panelEl) { this.renderSettings(false); return; }
 		this.renderPanel(panelEl);
 		const menuEl = this.containerEl.querySelector<HTMLElement>(".semlink-settings-menu");
 		if (menuEl) {

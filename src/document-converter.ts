@@ -1654,8 +1654,7 @@ export async function convertDocument(name: string, data: ArrayBuffer, options: 
 		options.onCharacterCount?.(characterCount(result));
 	} else if (ext === "docx") {
 		const { convertToHtml, images } = await import("mammoth");
-		const turndown = await import("turndown");
-		const { default: TurndownService } = turndown as typeof turndown & { default: typeof turndown };
+		const { default: TurndownService } = await import("turndown");
 		// A Node Buffer also works when the file came from a different Obsidian window.
 		const embedded: { data: ArrayBuffer; type: string }[] = [];
 		let imageError: Error | undefined;

@@ -194,9 +194,11 @@
     grid-template-columns: minmax(0, 1fr);
 }
 .semlink-mcp-edit-form {
-    display: contents;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
 }
-.semlink-mcp-connection-fields,
+.semlink-mcp-edit-form,
 .semlink-mcp-edit-json {
     grid-area: 1 / 1;
     min-width: 0;
@@ -2363,7 +2365,7 @@
     --sl-bg-grouped: var(--background-secondary);
 }
 /* A standalone Semlink window needs the native drag strip, but no tab controls. */
-.is-popout-window .workspace-tabs:has(> .workspace-tab-container > .workspace-leaf:only-child > .workspace-leaf-content[data-type="semlink-semantic-search"])
+.is-popout-window .workspace-tabs.semlink-standalone-tabs
     > .workspace-tab-header-container
     > :is(.workspace-tab-header-container-inner, .workspace-tab-header-new-tab, .workspace-tab-header-tab-list) {
     display: none;
@@ -5530,10 +5532,13 @@ body .semlink-msg-user::selection {
     margin-right: auto;
 }
 .semlink-search-action-dock.semlink-hidden { display: none; }
-.semlink-search-messages:has(+ .semlink-search-action-dock:not(.semlink-hidden)) {
-    clip-path: inset(0 0 31px 0);
+.semlink-search-action-dock::before {
+    content: "";
+    position: absolute;
+    inset: -31px 0 0;
+    background: var(--sl-bg-grouped, var(--background-primary));
 }
-.semlink-search-messages:has(.semlink-msg-actions) + .semlink-search-action-dock + .semlink-search-footer {
+.semlink-search-messages.semlink-has-actions + .semlink-search-action-dock + .semlink-search-footer {
     padding-top: 5px;
 }
 .semlink-search-view.semlink-settings-active .semlink-search-action-dock,
@@ -5689,7 +5694,7 @@ body .semlink-msg-user::selection {
     display: grid;
     grid-template-columns: 1fr auto;
     align-items: center;
-    column-gap: 12px;
+    gap: 0 12px;
     padding: 16px 18px;
     border: 1px solid var(--background-modifier-border);
     border-radius: 10px;
@@ -6065,7 +6070,7 @@ body .semlink-msg-user::selection {
 	padding-bottom: 16px;
 	border-bottom: 1px solid var(--background-modifier-border);
 }
-.modal:is([class*="semlink-"], [class*="smart-vault-"]):has(.modal-title:not(:empty)) > :is(.modal-header-button, .modal-close-button) {
+.modal:is([class*="semlink-"], [class*="smart-vault-"]) > :is(.modal-header-button, .modal-close-button) {
 	inset-block-start: calc(var(--size-4-4, 16px) + 0.5lh);
 	transform: translateY(-50%);
 }
@@ -8979,7 +8984,7 @@ button.semlink-document-ocr-trigger {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 54%);
     align-items: center;
-    column-gap: 12px;
+    gap: 0 12px;
     min-height: 40px;
     margin: 0;
     padding: 5px 0;
@@ -9218,11 +9223,11 @@ button.semlink-document-ocr-trigger {
     width: 12px;
     height: 12px;
 }
-.semlink-general-dropdown:has(> select:active) > .semlink-general-dropdown-icon {
+.semlink-general-dropdown > select:active + .semlink-general-dropdown-icon {
     background: color-mix(in srgb, var(--text-normal) 22%, var(--sl-fill));
     color: var(--text-normal);
 }
-.semlink-general-dropdown:has(> select:focus-visible) > .semlink-general-dropdown-icon .svg-icon {
+.semlink-general-dropdown > select:focus-visible + .semlink-general-dropdown-icon .svg-icon {
     stroke-width: 3;
 }
 @media (hover: hover) and (pointer: fine) {
@@ -9267,7 +9272,7 @@ button.semlink-document-ocr-trigger {
 .semlink-search-welcome.semlink-usage-screen.semlink-statistics-screen {
     padding-bottom: 8px;
 }
-.semlink-search-view.semlink-settings-active .semlink-search-messages:has(> .semlink-settings-page) {
+.semlink-search-view.semlink-settings-active.semlink-settings-root .semlink-search-messages {
     --semlink-settings-scroll-edge: 4px;
     width: calc(100% - var(--semlink-settings-scroll-edge));
     margin-inline: 0 var(--semlink-settings-scroll-edge);
@@ -9458,7 +9463,7 @@ button.semlink-document-ocr-trigger {
     color: var(--text-error);
     background: var(--background-modifier-hover);
 }
-.semlink-ocr-remove-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.semlink-ocr-remove-text { position: absolute; width: 1px; height: 1px; overflow: hidden; margin: -1px; white-space: nowrap; font-size: 0; }
 .semlink-log-stats {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(94px, 1fr));

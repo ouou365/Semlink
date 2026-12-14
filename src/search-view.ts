@@ -384,6 +384,7 @@ export class SemanticSearchView extends ItemView {
 	/** 回答操作双模式（2026-11-22 用户拍板）：内联行跟随各自气泡（完全
 	 *  展示时），长回答未完全展示 → dock 在消息区与输入卡之间兜底，镜像
 	 *  当前正在读的那个回答的操作。由 syncActionDock 随滚动切换。 */
+	private standaloneTabs: HTMLElement | null = null;
 	private actionDockEl: HTMLElement | null = null;
 	private actionDockActionsEl: HTMLElement | null = null;
 	private dockMirrorTurn: Element | null = null;
@@ -1033,6 +1034,8 @@ export class SemanticSearchView extends ItemView {
 	}
 
 	protected async onClose(): Promise<void> {
+		this.standaloneTabs?.removeClass("semlink-standalone-tabs");
+		this.standaloneTabs = null;
 		this.clearDocumentScreen();
 		// 引导弹窗是 app 级 DOM（挂 body）——宿主视图关闭时它们不会跟着走，
 		// 留在 body 上就是「重渲染后 modal 复活」的残留源，强杀。
@@ -1462,7 +1465,6 @@ export class SemanticSearchView extends ItemView {
 				// 到达时原位切换「生成回答中」，不必重启 startDots（重启会清掉
 				// 刚到的流式文本）。
 				let liveStatusLabel = "";
-				let liveStatusRender: (() => void) | null = null;
 				const startDots = (label: string): void => {
 					liveStatusLabel = label;
 					loadingTextEl.removeClass("semlink-hidden");
@@ -1510,7 +1512,6 @@ export class SemanticSearchView extends ItemView {
 						answerAnimWin = this.viewWin;
 						answerAnim = answerAnimWin.setInterval(render, 1000);
 						render();
-						liveStatusRender = render;
 				};
 				// Agentic mode: no retrieval phase — the wait before the first
 				// model round is model thinking. Round-start / tool / stream
@@ -2399,6 +2400,7 @@ export class SemanticSearchView extends ItemView {
 		const dock = this.actionDockEl;
 		const host = this.actionDockActionsEl;
 		if (!dock || !host) return;
+		this.messagesEl.toggleClass("semlink-has-actions", !!this.messagesEl.querySelector(".semlink-msg-actions"));
 		const viewport = this.messagesEl.getBoundingClientRect();
 		const aTurns = Array.from(this.messagesEl.querySelectorAll(".semlink-msg-turn")).filter((t) =>
 			t.querySelector(".semlink-msg-answer"),
@@ -2752,7 +2754,7 @@ export class SemanticSearchView extends ItemView {
 				? Array.from(block.children).filter((c) => c.tagName === "LI")
 				: [block];
 			for (const t of targets) {
-				t.createEl("span", { cls: "semlink-line-spinner" });
+				t.createSpan({ cls: "semlink-line-spinner" });
 			}
 		}
 	}
@@ -3787,6 +3789,7 @@ export class SemanticSearchView extends ItemView {
 	 *  设置屏自带返回条。 */
 	private setSettingsChrome(active: boolean): void {
 		this.contentEl.toggleClass("semlink-settings-active", active);
+		this.contentEl.toggleClass("semlink-settings-root", active && this.settingsMode && !this.detailScreenOpen);
 	}
 
 	/** 打开视图内嵌设置屏（替代设置弹窗）：会话进行中先快照当前对话，
@@ -3980,7 +3983,7 @@ export class SemanticSearchView extends ItemView {
 			usage: t("usageStatsEntry"),
 		};
 		const titleText = titles[this.detailScreenKind];
-		const title = brandGroup.createSpan({ cls: "semlink-search-brand", text: titleText });
+		brandGroup.createSpan({ cls: "semlink-search-brand", text: titleText });
 		const rightSide = corners.createDiv({ cls: "semlink-search-header-side semlink-search-header-right" });
 		const popoutLabel = t(this.inPopoutWindow() ? "dockBackWindow" : "popOutWindow");
 		const popoutButton = rightSide.createEl("button", {
@@ -5205,6 +5208,12 @@ export class SemanticSearchView extends ItemView {
 		}
 		// 独立弹窗与主区域标签页同享宽幅样式（底色/限宽/常显菜单）
 		this.contentEl.toggleClass("semlink-main-tab", isMain);
+		const tabs = inPopout ? this.containerEl.closest<HTMLElement>(".workspace-leaf:only-child")?.closest<HTMLElement>(".workspace-tabs") ?? null : null;
+		if (this.standaloneTabs !== tabs) {
+			this.standaloneTabs?.removeClass("semlink-standalone-tabs");
+			tabs?.addClass("semlink-standalone-tabs");
+			this.standaloneTabs = tabs;
+		}
 		// 弹出/收回按钮（设置左侧）：图标统一 picture-in-picture-2（用户拍板，
 		// 收回态不再换反向搭档图标）；aria 提示仍随所在位置翻转。仅在形态
 		// 翻转时重设提示（布局事件高频触发，避免反复重画 SVG）。
